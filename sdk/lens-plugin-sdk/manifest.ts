@@ -1,0 +1,46 @@
+/* Generated from Lens src/plugin/manifest.ts by scripts/generate-plugin-sdk.mjs. Do not edit by hand. */
+/**
+ * Plugin manifest public surface.
+ *
+ * The authoritative contract is language-neutral and lives in
+ * `src/plugin/schema/`. This file intentionally remains as a stable wrapper for
+ * existing imports from `@lens/plugin` and internal plugin code.
+ */
+export type {
+  ActivationEvent,
+  PluginAgentToolContribution,
+  PluginAgentToolEffect,
+  PluginBackendDeclaration,
+  PluginChrome,
+  PluginCommandContribution,
+  PluginContributes,
+  PluginFileEditorContribution,
+  PluginId,
+  PluginManifest,
+  PluginManifestValidationResult,
+  PluginPanePickerContribution,
+  PluginProjectIntegrationContribution,
+  PluginRailContribution,
+  PluginSettingContribution,
+  PluginSidecarDeclaration,
+  PluginSlot,
+  PluginSurfaceContribution,
+  MainPluginSurfaceContribution,
+  OtherPluginSurfaceContribution,
+  RawPluginManifest,
+  RailBehavior,
+  SurfaceSeat,
+  RegionClaim,
+  SidecarHealthCheck,
+  SidecarRestartPolicy,
+  SurfaceHeaderInset,
+  SurfacePresentation,
+} from "./schema";
+export {
+  AGENT_TOOL_EFFECTS,
+  PLUGIN_ID_PATTERN,
+  agentToolWireName,
+  formatPluginGateError,
+  pluginNamespace,
+  validateRawPluginManifest,
+} from "./schema";

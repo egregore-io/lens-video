@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Node dependencies
+        run: npm install --no-audit --no-fund
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip pydantic
+      - name: Check import boundary
+        run: npm run check:imports
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Run UI tests
+        run: npm run test:ui
+      - name: Run Python tests
+        run: python -m unittest discover -s tests -v
+      - name: Pack plugin archive
+        run: npm run pack:plugin
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify tag matches manifest version
+        shell: bash
+        run: |
+          MANIFEST_VER="$(node -p "require('./lens-plugin.json').version")"
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          if [ "$MANIFEST_VER" != "$TAG_VER" ]; then
+            echo "Tag v${TAG_VER} does not match lens-plugin.json version ${MANIFEST_VER}" >&2
+            exit 1
+          fi
+      - name: Build deterministic plugin archive
+        run: npm run pack:plugin
+      - name: Publish GitHub Release with archive and SHA-256
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tgz
+            dist/*.tgz.sha256

@@ -1,0 +1,24 @@
+{
+  "name": "@lens/plugin-sdk",
+  "lensVersion": "0.1.16",
+  "sourceDigest": "9b7adf8bae6a5c0c379b502ddc6e17259f1c18c36615e088a33d084dba6bf17e",
+  "sources": {
+    "src/plugin/index.ts": "c78b168f28eb1d6689d3c23837da1a57b40f2ed36710ed7c3000633b804e147d",
+    "src/plugin/capabilities.ts": "2dee4477b6431c9a33a3c1462642e29304765c99c51ee2b3dc822efb646f1278",
+    "src/plugin/manifest.ts": "e0b2da3acec65b42862b15359348777c59d8d7f7f9a102410b9054cd3f928fe7",
+    "src/plugin/schema/generated.ts": "ae60dee90882011690a5a0cbe7c57fe59c0522762625255e824052128670d4d0",
+    "src/plugin/schema/interop.ts": "6244f933a9e35125e6b01fbed61c4a91c85026778c04064d505ec1d36e9e0f73",
+    "src/plugin/storage.ts": "71ba6e52e23ec10bc3c0f1e5755b5448beef0e27d249ac70ab24c112218e3323",
+    "src/plugin/events.ts": "e38519a03ff55e8eadc9d2487d0d939f078f009ec6b6b84fb65734a5074921c0",
+    "src/plugin/backend.ts": "2eba17d066bf7eeaaa22fcd8522f55f4adb32ddc7cafe8260b587532e1afe71e",
+    "src/plugin/context.ts": "d51222b75822d006dd93cad7c3368573e620bb8ee7ed7039b7acee6f48f09089",
+    "src/plugin/plugin.ts": "d8c324f498e676c73b0f99568355cf39b3cf0e11bcad349d1193c3037b7969ed",
+    "src/plugin/interopError.ts": "13d8265555077159630fcd58c30f0c4869a4962890727288dd14290cc01f12f7",
+    "src/plugin/interopTypes.ts": "fa1d5be0e300b85cf08f586d1739500094d54b322876a59ca275fd15552b26bc",
+    "src/ui/design/patterns/settingRows/settingsLook.ts": "dba85bda14db16d751e959d2e16810e1bedeb638fa961bb0f50dc5e566b0de82",
+    "src/ui/design/patterns/settingRows/SettingRows.tsx": "11143156d9b4e4d73704b379ac4f957648218f80446f51270622782d46b2cb84",
+    "src/ui/design/patterns/settingRows/settingControls.tsx": "f48613fb1a89e1da5f4e9ff7e329e7077dcc28fc40733e39855094de933c4671",
+    "src/ui/features/mentions/index.ts": "e19ea9a92f176d111cd847ee6ab5fd87627f9dcd42e3f3657fe7bbd874ad67a9",
+    "src/threads/recipients.ts": "1a0fc2471521d416ed22c4aeddc9c03c0dbd7d63143dd49ef02c731b0a239beb"
+  }
+}
