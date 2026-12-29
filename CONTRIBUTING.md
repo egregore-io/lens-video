@@ -4,7 +4,6 @@ Thank you for contributing to `lens-video`.
 
 ## Maintainers
 
-- `@arjaynotorio1`
 - `@earldennison`
 
 ## Setup (Windows 10 & Linux)
