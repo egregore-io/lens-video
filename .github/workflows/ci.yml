@@ -25,6 +25,12 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Install Python dependencies
         run: python -m pip install --upgrade pip pydantic
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg && ffmpeg -version && ffprobe -version
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress && ffmpeg -version && ffprobe -version
       - name: Check import boundary
         run: npm run check:imports
       - name: Typecheck

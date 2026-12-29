@@ -8,9 +8,25 @@ import { ImportMedia, type Media } from "./media";
 import type { Project } from "./Project";
 import { indexOfSource, sourceFrame, type Sequence } from "./sequence";
 import { AudioBin } from "./Stems";
+import {
+  setSoundLayerLevel,
+  setSoundLayerMedia,
+  splitLayerGroups,
+  toggleLayerMuted,
+  type LayerStack,
+} from "./layers";
 import { SceneCover } from "./Storyboard";
 import type { VideoStorage } from "./storage";
 import type { LeftTab } from "./useEditorLayout";
+
+export const CLIP_DRAG_MIME = "application/x-lens-video-clip";
+
+export type DraggedClipPayload = {
+  name: string;
+  sourceStart: number;
+  duration: number;
+  mediaId?: string;
+};
 
 const LABELS = ["Intro", "Memory", "Layers", "Branch", "Outro"];
 const SCENE_TITLES = ["Title", "Structure", "Capabilities", "Branching", "Outro"];
@@ -79,6 +95,17 @@ function ImportedClipGrid({
             key={i}
             type="button"
             className="lv-clip-card"
+            draggable
+            onDragStart={(e) => {
+              const payload: DraggedClipPayload = {
+                name: count > 1 ? `${media.name} ${i + 1}` : media.name,
+                sourceStart: sourceFrame(sequence, a),
+                duration: Math.max(1, b - a),
+                mediaId: media.id,
+              };
+              e.dataTransfer.setData(CLIP_DRAG_MIME, JSON.stringify(payload));
+              e.dataTransfer.effectAllowed = "copy";
+            }}
             aria-current={active || undefined}
             onClick={() => onSelectRange(a, b)}
           >
@@ -156,6 +183,8 @@ type Props = {
   store?: VideoStorage;
   sourceUrl?: string;
   project?: Project;
+  layerStack?: LayerStack;
+  onChangeLayers?: (next: LayerStack) => void;
   cut?: Cut;
   duration: number;
   frame: number;
@@ -172,6 +201,8 @@ export function LeftRail({
   store,
   sourceUrl,
   project,
+  layerStack,
+  onChangeLayers,
   cut,
   duration,
   frame,
@@ -184,6 +215,7 @@ export function LeftRail({
   const sequence = cut?.sequence;
   const hasRealClips = Boolean(project && sequence && sequence.clips.length > 0);
   const isLegacySampleFilm = Boolean(project && !project.media && hasRealClips);
+  const soundLayers = layerStack ? splitLayerGroups(layerStack).soundLayers : undefined;
 
   const sceneCount = project?.media ? Math.max(project.storyboard.length, 1) : 0;
   const sceneRows: ReadonlyArray<{ start: number; end: number }> = project?.media
@@ -246,6 +278,16 @@ export function LeftRail({
                       type="button"
                       className="lv-clip-card"
                       disabled={disabled}
+                      draggable={!disabled}
+                      onDragStart={(e) => {
+                        const payload: DraggedClipPayload = {
+                          name: LABELS[i] ?? `Clip ${i + 1}`,
+                          sourceStart: start,
+                          duration: Math.max(1, end - start),
+                        };
+                        e.dataTransfer.setData(CLIP_DRAG_MIME, JSON.stringify(payload));
+                        e.dataTransfer.effectAllowed = "copy";
+                      }}
                       aria-current={active || undefined}
                       onClick={() => {
                         if (!disabled) onSelectRange(mappedStart, Math.max(mappedStart + 1, mappedEnd));
@@ -280,11 +322,27 @@ export function LeftRail({
         {tab === "sound" && (
           project && onChangeProject ? (
             <div className="lv-sound-bin">
-              <p className="lv-hint">Audio tracks loaded into this film.</p>
+              <p className="lv-hint">Audio tracks loaded into this film. Import sound into any layer.</p>
               <AudioBin
                 store={store}
                 stems={project.stems}
+                soundLayers={soundLayers}
                 change={(stems) => onChangeProject({ ...project, stems })}
+                onSetLayerMedia={
+                  layerStack && onChangeLayers
+                    ? (layerId, media) => onChangeLayers(setSoundLayerMedia(layerStack, layerId, media))
+                    : undefined
+                }
+                onSetLayerLevel={
+                  layerStack && onChangeLayers
+                    ? (layerId, level) => onChangeLayers(setSoundLayerLevel(layerStack, layerId, level))
+                    : undefined
+                }
+                onToggleLayerMute={
+                  layerStack && onChangeLayers
+                    ? (layerId) => onChangeLayers(toggleLayerMuted(layerStack, layerId))
+                    : undefined
+                }
               />
             </div>
           ) : (
