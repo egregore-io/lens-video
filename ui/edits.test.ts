@@ -320,3 +320,97 @@ it("emits per-span backend crop timing instead of snapping only the midpoint", (
   expect(fullWide.crop).toBe("16:9");
   expect(fullWide.cropSpans).toBeUndefined();
 });
+
+it("supports ten layers of each kind in layer stack, ordering within kind, legacy stems, and backend export request", async () => {
+  const {
+    addLayer,
+    dropClipOntoPictureLayer,
+    reorderLayer,
+    resolveLayerStack,
+    setSoundLayerMedia,
+    splitLayerGroups,
+    toggleLayerHidden,
+    toggleLayerMuted,
+    upsertTextLayerClip,
+  } = await import("./layers");
+
+  // Backward compatibility: legacy project with stems and no layers resolves cleanly.
+  const legacyStack = resolveLayerStack({
+    stems: {
+      Voice: { id: "v".repeat(32), name: "narration.wav", muted: false, level: 85 },
+      Music: { id: "m".repeat(32), name: "score.mp3", muted: true, level: 40 },
+    },
+  });
+  expect(splitLayerGroups(legacyStack).soundLayers.map((l) => [l.name, l.media?.name, l.muted, l.level])).toEqual([
+    ["Voice", "narration.wav", false, 85],
+    ["Music", "score.mp3", true, 40],
+    ["Effects", undefined, false, 100],
+  ]);
+
+  let stack = resolveLayerStack({});
+  // Add up to 10 picture layers (1 base + 9 upper), 10 text layers (1 base + 9 extra), 10 sound layers (3 default + 7 extra).
+  for (let i = 0; i < 9; i++) {
+    const added = addLayer(stack, "picture", `Overlay ${i + 1}`);
+    stack = dropClipOntoPictureLayer(added.stack, {
+      targetLayerId: added.layer.id,
+      name: `Shot ${i + 1}`,
+      start: 0,
+      end: 120,
+      sourceStart: i * 10,
+      mediaId: "b".repeat(32),
+    }).stack;
+  }
+  for (let i = 0; i < 9; i++) {
+    const added = addLayer(stack, "text", `Title ${i + 2}`);
+    stack = upsertTextLayerClip(added.stack, {
+      layerId: added.layer.id,
+      text: `Line ${i + 2}`,
+      start: 0,
+      end: 120,
+    });
+  }
+  for (let i = 0; i < 7; i++) {
+    const added = addLayer(stack, "sound", `SFX ${i + 1}`);
+    stack = setSoundLayerMedia(added.stack, added.layer.id, { id: "c".repeat(32), name: `sfx-${i + 1}.wav` });
+  }
+  // Attach media to default 3 sound layers too so all 10 sound layers are active.
+  for (const l of splitLayerGroups(stack).soundLayers) {
+    if (!l.media) {
+      stack = setSoundLayerMedia(stack, l.id, { id: "c".repeat(32), name: `${l.name}.wav` });
+    }
+  }
+
+  const groups = splitLayerGroups(stack);
+  expect(groups.upperPictures).toHaveLength(9);
+  expect(groups.textLayers).toHaveLength(10);
+  expect(groups.soundLayers).toHaveLength(10);
+
+  // Reordering works within a kind and is ignored across kinds or against base Picture.
+  const firstUpper = groups.upperPictures[0]!.id;
+  const secondUpper = groups.upperPictures[1]!.id;
+  const reordered = reorderLayer(stack, firstUpper, secondUpper);
+  expect(splitLayerGroups(reordered).upperPictures[0]!.id).toBe(secondUpper);
+  expect(reorderLayer(stack, firstUpper, groups.textLayers[0]!.id)).toBe(stack);
+  expect(reorderLayer(stack, firstUpper, groups.basePicture.id)).toBe(stack);
+
+  // Hiding one upper picture layer, one text layer, and muting one sound layer omits them from export request.
+  let filtered = toggleLayerHidden(stack, firstUpper);
+  filtered = toggleLayerHidden(filtered, groups.textLayers[1]!.id);
+  filtered = toggleLayerMuted(filtered, groups.soundLayers[0]!.id);
+
+  const ws = createWorkspace(
+    {
+      ...sampleProject(),
+      media: { id: "a".repeat(32), name: "source.mp4", frames: 180, width: 1280, height: 720 },
+      layers: filtered,
+    },
+    false,
+  );
+  ws.range = { start: 0, end: 120 };
+  ws.cut.sequence = { clips: [{ start: 0, end: 180 }], markers: [] };
+
+  const req = buildBackendRequest(ws, "job-ten-layers").req;
+  expect(req.pictureOverlays).toHaveLength(8);
+  expect(req.textOverlays).toHaveLength(8);
+  expect(req.soundLayers).toHaveLength(9);
+});

@@ -248,6 +248,125 @@ class FfmpegRuntimeAndRendererTest(unittest.TestCase):
             self.assertTrue(recovered["retryable"])
             self.assertIn("restart", recovered["error"].lower())
 
+    def test_real_ffmpeg_renders_ten_picture_ten_text_and_ten_sound_layers(self):
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("system ffmpeg/ffprobe not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            space = root / "space"
+            runtime = root / "runtime"
+            space.mkdir()
+            runtime.mkdir()
+            mgr = renderer.RenderManager(runtime)
+
+            # Base dark 320x180 video + bright white overlay clip + 440Hz WAV audio stem.
+            base_mp4 = root / "base.mp4"
+            overlay_mp4 = root / "overlay.mp4"
+            tone_wav = root / "tone.wav"
+            subprocess.run(
+                [
+                    shutil.which("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30:d=1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(base_mp4),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    shutil.which("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=white:s=160x90:r=30:d=1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(overlay_mp4),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    shutil.which("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                    str(tone_wav),
+                ],
+                check=True,
+            )
+            base_id = renderer._store_media_from_file(space, base_mp4)
+            overlay_id = renderer._store_media_from_file(space, overlay_mp4)
+            tone_id = renderer._store_media_from_file(space, tone_wav)
+
+            # 1 base picture + 9 upper picture layers = 10 picture layers; 10 text layers; 10 sound layers.
+            picture_overlays = [
+                {
+                    "mediaId": overlay_id,
+                    "start": 0,
+                    "end": 18,
+                    "sourceStart": 0,
+                    "x": 0.04 + (i % 3) * 0.28,
+                    "y": 0.04 + (i // 3) * 0.26,
+                    "w": 0.22,
+                    "h": 0.22,
+                }
+                for i in range(9)
+            ]
+            text_overlays = [
+                {
+                    "start": 0,
+                    "end": 18,
+                    "text": f"Layer title {i + 1}",
+                    "bottomPct": 6 + i * 7,
+                }
+                for i in range(10)
+            ]
+            sound_layers = [
+                {"id": f"sound-{i + 1}", "name": f"Sound {i + 1}", "mediaId": tone_id, "level": 60}
+                for i in range(10)
+            ]
+
+            job = mgr.start(space, {
+                "jobId": "job_ten_each_layers",
+                "mediaId": base_id,
+                "width": 320,
+                "height": 180,
+                "fps": 30,
+                "start": 0,
+                "end": 18,
+                "clips": [{"start": 0, "end": 18}],
+                "pictureOverlays": picture_overlays,
+                "textOverlays": text_overlays,
+                "soundLayers": sound_layers,
+                "captionsMode": "Burned in",
+            })
+            deadline = time.time() + 45
+            st = job
+            while time.time() < deadline and st["status"] in ("provisioning", "queued", "running"):
+                time.sleep(0.2)
+                st = mgr.status(space, "job_ten_each_layers")
+            self.assertEqual(st["status"], "complete", st)
+
+            out_file = root / "ten_layers.mp4"
+            renderer._read_media_to_temp(space, st["output"], out_file)
+            probe = subprocess.run(
+                [shutil.which("ffprobe"), "-v", "error", "-print_format", "json", "-show_streams", str(out_file)],
+                capture_output=True, text=True, check=True,
+            )
+            streams = json.loads(probe.stdout)["streams"]
+            vstream = next(s for s in streams if s["codec_type"] == "video")
+            astream = next((s for s in streams if s["codec_type"] == "audio"), None)
+            self.assertEqual(int(vstream["width"]), 320)
+            self.assertEqual(int(vstream["height"]), 180)
+            self.assertIsNotNone(astream, "expected mixed audio stream from 10 sound layers")
+
+            # Verify upper white picture overlay pixels actually composited over the black base frame.
+            sample_patch = subprocess.run(
+                [
+                    shutil.which("ffmpeg"), "-hide_banner", "-loglevel", "error",
+                    "-i", str(out_file),
+                    "-vf", "select=eq(n\\,5),crop=20:20:20:15",
+                    "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+                ],
+                capture_output=True, check=True,
+            ).stdout
+            self.assertTrue(sample_patch)
+            avg_luma = sum(sample_patch) / len(sample_patch)
+            self.assertGreater(avg_luma, 180, f"expected bright overlay patch, got luma={avg_luma}")
+
     def test_speech_model_catalog_defaults_to_whisper_base(self):
         with tempfile.TemporaryDirectory() as tmp:
             hub = Path(tmp) / "hub"

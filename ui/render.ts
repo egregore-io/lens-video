@@ -1,4 +1,12 @@
-import {stemMixer,loadStems,type Stems} from "./Stems";
+import { loadAudioLayerBuffers, soundEntriesFrom, stemMixer, type Stems } from "./Stems";
+import {
+  activePictureOverlaysAt,
+  activeTextClipsAt,
+  isBasePictureHidden,
+  isBaseTextHidden,
+  splitLayerGroups,
+  type LayerStack,
+} from "./layers";
 import {connectMix} from "./audio";
 import {createFramer} from "./framing";
 import type {exportOptions} from "./exportOptions";
@@ -161,7 +169,7 @@ export function drawFilmCaption(
 }
 
 // Render from a separate decoder so scrubbing never affects the export clock.
-export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progress:(n:number)=>void,sample:boolean,options:ReturnType<typeof exportOptions>,tracks?:{store:import("./storage").VideoStorage;stems?:Stems}):Promise<Blob>{
+export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progress:(n:number)=>void,sample:boolean,options:ReturnType<typeof exportOptions>,tracks?:{store:import("./storage").VideoStorage;stems?:Stems;layers?:LayerStack}):Promise<Blob>{
   signal.throwIfAborted();
   const audio=new AudioContext();
   const input=document.createElement("video");
@@ -175,7 +183,8 @@ export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progres
     input.playsInline=true;
     input.preload="auto";
     const lanes=stemMixer(audio,out);
-    const buffers=tracks?await loadStems(tracks.store,tracks.stems,signal):{};
+    const soundLayers = tracks?.layers ? splitLayerGroups(tracks.layers).soundLayers : undefined;
+    const buffers=tracks?await loadAudioLayerBuffers(tracks.store,soundEntriesFrom(tracks.stems,soundLayers),signal):{};
     const gain=audio.createGain();
     const mix=connectMix(audio,audio.createMediaElementSource(input),gain);
     gain.connect(out);
@@ -234,37 +243,71 @@ export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progres
               if(input.playbackRate!==fx.speed)input.playbackRate=fx.speed;
               gain.gain.value=fx.volume;
               mix(fx);
-              lanes.tick(tracks?.stems,buffers,input.currentTime,fx.speed,fx.mix);
+              lanes.tick(tracks?.stems,buffers,input.currentTime,fx.speed,fx.mix,soundLayers);
               if(remember&&!fx.dissolve)previous.getContext("2d")?.drawImage(input,0,0,w,h);
               ctx.fillStyle = FILM_PALETTE.canvas;
               ctx.fillRect(0, 0, w, h);
-              if(fx.dissolve)ctx.drawImage(previous,0,0);
-              ctx.save();
-              const [,x,y,k]=String(fx.style.transform).match(/translate\(([^%]+)%,([^%]+)%\) scale\(([^)]+)\)/)??[];
-              ctx.translate(w*(.5+Number(x)/100),h*(.5+Number(y)/100));
-              ctx.scale(Number(k),Number(k));ctx.translate(-w/2,-h/2);
-              ctx.globalAlpha=Number(fx.style.opacity);
-              const { x: insetX, y: insetY } = cropInsetsPct(fx.crop, w / h, fx.framing.follow);
-              if (insetX > 0 || insetY > 0) {
-                const ix = (insetX * w) / 100;
-                const iy = (insetY * h) / 100;
-                ctx.beginPath();
-                ctx.rect(ix, iy, w - 2 * ix, h - 2 * iy);
-                ctx.clip();
+              const hideBasePic = tracks?.layers ? isBasePictureHidden(tracks.layers) : false;
+              const hideBaseText = tracks?.layers ? isBaseTextHidden(tracks.layers) : false;
+              if(!hideBasePic){
+                if(fx.dissolve)ctx.drawImage(previous,0,0);
+                ctx.save();
+                const [,x,y,k]=String(fx.style.transform).match(/translate\(([^%]+)%,([^%]+)%\) scale\(([^)]+)\)/)??[];
+                ctx.translate(w*(.5+Number(x)/100),h*(.5+Number(y)/100));
+                ctx.scale(Number(k),Number(k));ctx.translate(-w/2,-h/2);
+                ctx.globalAlpha=Number(fx.style.opacity);
+                const { x: insetX, y: insetY } = cropInsetsPct(fx.crop, w / h, fx.framing.follow);
+                if (insetX > 0 || insetY > 0) {
+                  const ix = (insetX * w) / 100;
+                  const iy = (insetY * h) / 100;
+                  ctx.beginPath();
+                  ctx.rect(ix, iy, w - 2 * ix, h - 2 * iy);
+                  ctx.clip();
+                }
+                ctx.filter=String(fx.style.filter);
+                const scale=Math.max(w/input.videoWidth,h/input.videoHeight);
+                const dw=input.videoWidth*scale,dh=input.videoHeight*scale;
+                const pixels=frameSource(input,fx.framing);
+                const fw=fx.framing.follow?Math.min(w,h*9/16):dw;
+                const fh=fx.framing.follow?Math.min(h,w*16/9):dh;
+                ctx.drawImage(pixels,(w-fw)/2,(h-fh)/2,fw,fh);
+                ctx.filter="none";
+                if(!hideBaseText){
+                  const {title,fork}=picture(frame,edits,undefined,sourceFrame(cut.sequence,frame),sample);
+                  drawFilmTitle(ctx, { w, h, title, fork, sample });
+                }
+                ctx.restore();
               }
-              ctx.filter=String(fx.style.filter);
-              const scale=Math.max(w/input.videoWidth,h/input.videoHeight);
-              const dw=input.videoWidth*scale,dh=input.videoHeight*scale;
-              const pixels=frameSource(input,fx.framing);
-              const fw=fx.framing.follow?Math.min(w,h*9/16):dw;
-              const fh=fx.framing.follow?Math.min(h,w*16/9):dh;
-              ctx.drawImage(pixels,(w-fw)/2,(h-fh)/2,fw,fh);
-              ctx.filter="none";
-              const {title,fork}=picture(frame,edits,undefined,sourceFrame(cut.sequence,frame),sample);
-              drawFilmTitle(ctx, { w, h, title, fork, sample });
-              ctx.restore();
-              if(options.captions&&fx.caption){
+              if(tracks?.layers){
+                for(const ov of activePictureOverlaysAt(tracks.layers, frame)){
+                  const ox = ov.box.x * w, oy = ov.box.y * h, ow = ov.box.w * w, oh = ov.box.h * h;
+                  ctx.save();
+                  ctx.fillStyle = FILM_PALETTE.canvas;
+                  ctx.fillRect(ox, oy, ow, oh);
+                  ctx.drawImage(input, ox, oy, ow, oh);
+                  ctx.strokeStyle = "rgba(248, 250, 252, 0.25)";
+                  ctx.lineWidth = Math.max(1, w * 0.002);
+                  ctx.strokeRect(ox, oy, ow, oh);
+                  ctx.restore();
+                }
+              }
+              const hasBaseCaption = Boolean(options.captions && !hideBaseText && fx.caption);
+              if(hasBaseCaption){
                 drawFilmCaption(ctx, { w, h, caption: fx.caption, captionStyle: fx.captionStyle });
+              }
+              if(tracks?.layers && options.captions){
+                for(const tx of activeTextClipsAt(tracks.layers, frame, hasBaseCaption)){
+                  drawFilmCaption(ctx, {
+                    w,
+                    h,
+                    caption: tx.text,
+                    captionStyle: {
+                      bottom: `${tx.bottomPct}%`,
+                      textAlign: tx.style === "Lower third" ? "left" : "center",
+                      fontWeight: tx.style === "Chapter" ? "700" : "500",
+                    },
+                  });
+                }
               }
               if(writer.state==="inactive")writer.start(500);
               progress((frame-options.start)/total);watch();
