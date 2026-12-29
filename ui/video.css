@@ -2232,9 +2232,9 @@ span.lv-agent::before { content: "▟"; opacity: 0.75; }
 .lv-snd-fade {
   position: absolute;
   z-index: 4;
-  top: 0;
+  top: 14px;
+  bottom: 0;
   width: 14px;
-  height: 14px;
   cursor: ew-resize;
   opacity: 0;
   transition: opacity 0.12s var(--lv-go);
@@ -2251,9 +2251,10 @@ span.lv-agent::before { content: "▟"; opacity: 0.75; }
   content: "";
   position: absolute;
   left: 3px;
-  top: 2px;
+  top: 50%;
   width: 8px;
   height: 8px;
+  margin-top: -4px;
   border-radius: 4px;
   background: var(--lv-ink);
   box-shadow: 0 0 0 2px var(--lv-pane);
