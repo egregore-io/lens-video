@@ -52,6 +52,7 @@ export type BackendRenderRequest = {
     muted: boolean;
     level: number;
     role?: string;
+    channel?: import("./mixer").ChannelStrip;
   }>;
   soundClips?: Array<{
     id: string;
@@ -64,7 +65,9 @@ export type BackendRenderRequest = {
     fadeOut: number;
     level: number;
     role?: string;
+    channel?: import("./mixer").ChannelStrip;
   }>;
+  masterDb?: number;
   filter?: string;
   contrast?: number;
   saturation?: number;

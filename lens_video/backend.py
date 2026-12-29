@@ -3,6 +3,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import math
 import os
 import stat
 import struct
@@ -102,12 +103,44 @@ class RenderTextOverlay(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
+class RenderChannelSections(BaseModel):
+    eq: bool = False
+    comp: bool = False
+    noise: bool = False
+    room: bool = False
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class RenderChannelStrip(BaseModel):
+    db: float = Field(default=0.0, ge=-60.0, le=12.0)
+    gain: float = Field(default=0.0, ge=-24.0, le=24.0)
+    pan: float = Field(default=0.0, ge=-100.0, le=100.0)
+    eq: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0], min_length=4, max_length=4)
+    threshold: float = Field(default=-18.0, ge=-60.0, le=0.0)
+    ratio: float = Field(default=3.0, ge=1.0, le=20.0)
+    makeup: float = Field(default=0.0, ge=0.0, le=24.0)
+    noise: float = Field(default=0.0, ge=0.0, le=100.0)
+    deEss: float = Field(default=0.0, ge=0.0, le=100.0)
+    reverb: float = Field(default=0.0, ge=0.0, le=100.0)
+    delay: float = Field(default=0.0, ge=0.0, le=100.0)
+    enabled: RenderChannelSections = Field(default_factory=RenderChannelSections)
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    @model_validator(mode="after")
+    def _validate_eq(self) -> "RenderChannelStrip":
+        for band in self.eq:
+            if not math.isfinite(band) or band < -18.0 or band > 18.0:
+                raise ValueError("channel eq band must be between -18 and 18 dB")
+        return self
+
+
 class RenderSoundLayer(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     mediaId: str = Field(pattern="^[a-f0-9]{32}$")
     muted: bool = False
     level: int = Field(default=100, ge=0, le=100)
     role: str = Field(default="", max_length=32)
+    channel: RenderChannelStrip | None = None
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
@@ -122,6 +155,7 @@ class RenderSoundClip(BaseModel):
     fadeOut: float = Field(default=0.0, ge=0.0, le=3600.0)
     level: int = Field(default=100, ge=0, le=150)
     role: str = Field(default="", max_length=32)
+    channel: RenderChannelStrip | None = None
     model_config = ConfigDict(strict=True, extra="forbid")
 
     @model_validator(mode="after")
@@ -147,6 +181,7 @@ class RenderStart(RenderJobRef):
     textOverlays: list[RenderTextOverlay] | None = Field(default=None, max_length=128)
     soundLayers: list[RenderSoundLayer] | None = Field(default=None, max_length=64)
     soundClips: list[RenderSoundClip] | None = Field(default=None, max_length=256)
+    masterDb: float | None = Field(default=None, ge=-60.0, le=12.0)
     filter: str = Field(default="Original", max_length=32)
     contrast: int = Field(default=100, ge=0, le=200)
     saturation: int = Field(default=100, ge=0, le=200)

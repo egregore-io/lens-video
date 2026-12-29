@@ -33,6 +33,7 @@ import {
   type SoundClip,
   type TimelineLayer,
 } from "./layers";
+import { isSoundLayerAudible } from "./mixer";
 import { indexOfSource, lengthOf, splitAt, trim, type Sequence } from "./sequence";
 import type { Stems } from "./Stems";
 
@@ -473,7 +474,10 @@ export function TimelinePane({
           ? "Add text layer"
           : "Add sound layer";
     const removable = canRemoveLayer(effectiveStack, layer.id);
-    const isInactive = layer.kind === "sound" ? Boolean(layer.muted) : Boolean(layer.hidden);
+    const isInactive =
+      layer.kind === "sound"
+        ? !isSoundLayerAudible(soundLayers, layer.id)
+        : Boolean(layer.hidden);
     const canDropOrder =
       draggingLayer !== null &&
       draggingLayer.kind === layer.kind &&
@@ -752,7 +756,7 @@ export function TimelinePane({
     const legacyLane = layer.legacyTrack ? stems?.[layer.legacyTrack] : undefined;
     const mediaName = layer.media?.name ?? legacyLane?.name;
     const peaks = stemPeaks?.[layer.id] ?? (layer.legacyTrack ? stemPeaks?.[layer.legacyTrack] : undefined);
-    const muted = Boolean(layer.muted ?? legacyLane?.muted);
+    const muted = !isSoundLayerAudible(soundLayers, layer.id) || Boolean(legacyLane?.muted);
     const clipsOnLane = soundClipsOnLayer(effectiveStack, layer.id);
 
     const handleSoundDragOver = (e: DragEvent) => {

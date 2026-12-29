@@ -920,3 +920,387 @@ it("cuts sound clips independently without overlap, fades linearly, and exports 
   // Envelope at frame 60 is 0.5, clip volume is 0.8 -> effective gain 0.4.
   expect(gainTargets[gainTargets.length - 1]).toBeCloseTo(0.4, 2);
 });
+
+it("applies per-layer mixer channels (dB, pan, EQ, comp, presets, solo, master dial) in preview and export", async () => {
+  const {
+    defaultLayerStack,
+    placeSoundClip,
+    setMasterDb,
+    toggleLayerSolo,
+    updateSoundChannel,
+    LEGACY_SOUND_IDS,
+  } = await import("./layers");
+  const {
+    applyChannelPreset,
+    applyStereoPan,
+    dbFromFaderPosition,
+    faderPositionFromDb,
+    isSoundLayerAudible,
+    panStereoMatrix,
+  } = await import("./mixer");
+  const { stemMixer } = await import("./Stems");
+
+  // Perceptual fader round-trip & W3C StereoPannerNode asymmetric stereo crossfeed law.
+  for (const db of [-40, -12, -6, 0, 6, 12]) {
+    expect(dbFromFaderPosition(faderPositionFromDb(db))).toBeCloseTo(db, 1);
+  }
+  expect(panStereoMatrix(0)).toEqual({ ll: 1, lr: 0, rl: 0, rr: 1 });
+  expect(applyStereoPan(0, 1, -100)).toEqual({ left: 1, right: 0 });
+  expect(applyStereoPan(1, 0, 100)).toEqual({ left: 0, right: 1 });
+  const halfLeft = applyStereoPan(0, 1, -50);
+  expect(halfLeft.left).toBeCloseTo(Math.SQRT1_2, 4);
+  expect(halfLeft.right).toBeCloseTo(Math.SQRT1_2, 4);
+
+  let stack = defaultLayerStack();
+  const voiceId = LEGACY_SOUND_IDS.Voice;
+  const musicId = LEGACY_SOUND_IDS.Music;
+
+  stack = placeSoundClip(stack, {
+    layerId: voiceId,
+    mediaId: "a".repeat(32),
+    name: "Voice clip",
+    atFrame: 0,
+    durationFrames: 90,
+    timelineTotal: 300,
+  })!.stack;
+  stack = placeSoundClip(stack, {
+    layerId: musicId,
+    mediaId: "b".repeat(32),
+    name: "Music bed",
+    atFrame: 0,
+    durationFrames: 90,
+    timelineTotal: 300,
+  })!.stack;
+
+  // Apply Clear voice preset + pan -50 + -6 dB fader on Voice, and -3 dB master dial.
+  stack = updateSoundChannel(stack, voiceId, (prev) => ({
+    ...applyChannelPreset(prev, "Clear voice"),
+    db: -6,
+    pan: -50,
+  }));
+  stack = setMasterDb(stack, -3);
+
+  // Solo Voice -> Music becomes inaudible and is excluded from backend export!
+  stack = toggleLayerSolo(stack, voiceId);
+  const soundLayers = stack.layers.filter((l) => l.kind === "sound");
+  expect(isSoundLayerAudible(soundLayers, voiceId)).toBe(true);
+  expect(isSoundLayerAudible(soundLayers, musicId)).toBe(false);
+
+  const ws = createWorkspace({ ...sampleProject(), layers: stack }, false);
+  ws.project.exportSource = "full";
+  const { req } = buildBackendRequest(ws, "job_mixer_channel");
+  expect(req.masterDb).toBe(-3);
+  expect(req.soundClips).toHaveLength(1);
+  expect(req.soundClips![0]!.layerId).toBe(voiceId);
+  expect(req.soundClips![0]!.channel).toMatchObject({
+    db: -6,
+    pan: -50,
+    eq: [-8, -2, 4, 3],
+    threshold: -22,
+    ratio: 3,
+    noise: 45,
+    deEss: 35,
+    enabled: { eq: true, comp: true, noise: true, room: false },
+  });
+
+  // Verify stemMixer respects solo (starts ONLY Voice, never Music) and routes through channel DSP nodes.
+  const startedMedia: AudioBuffer[] = [];
+  const pannedValues: number[] = [];
+  const fakeCtx = {
+    currentTime: 0,
+    sampleRate: 44100,
+    createBufferSource: () => {
+      const node = {
+        buffer: null as unknown as AudioBuffer,
+        playbackRate: { value: 1 },
+        connect: (dest: unknown) => dest,
+        start: () => startedMedia.push(node.buffer),
+        stop: () => {},
+        disconnect: () => {},
+      };
+      return node;
+    },
+    createGain: () => ({
+      gain: { value: 1, setTargetAtTime: () => {} },
+      connect: (dest: unknown) => dest,
+      disconnect: () => {},
+    }),
+    createBiquadFilter: () => ({
+      type: "peaking",
+      frequency: { value: 0, setTargetAtTime: () => {} },
+      Q: { value: 1 },
+      gain: { value: 0, setTargetAtTime: () => {} },
+      connect: (dest: unknown) => dest,
+      disconnect: () => {},
+    }),
+    createDynamicsCompressor: () => ({
+      threshold: { value: 0, setTargetAtTime: () => {} },
+      ratio: { value: 1, setTargetAtTime: () => {} },
+      attack: { value: 0.01 },
+      release: { value: 0.2 },
+      reduction: -3.5,
+      connect: (dest: unknown) => dest,
+      disconnect: () => {},
+    }),
+    createStereoPanner: () => ({
+      pan: {
+        value: 0,
+        setTargetAtTime: (v: number) => pannedValues.push(v),
+      },
+      connect: (dest: unknown) => dest,
+      disconnect: () => {},
+    }),
+  } as unknown as AudioContext;
+
+  const voiceBuf = { duration: 10, sampleRate: 44100, getChannelData: () => new Float32Array(44100) } as unknown as AudioBuffer;
+  const musicBuf = { duration: 10, sampleRate: 44100, getChannelData: () => new Float32Array(44100) } as unknown as AudioBuffer;
+  const mixer = stemMixer(fakeCtx, {} as AudioNode);
+  mixer.tick(
+    undefined,
+    { ["a".repeat(32)]: voiceBuf, ["b".repeat(32)]: musicBuf },
+    1.0,
+    1.0,
+    { track: "Mix", gain: 1, duck: false, reduceNoise: false },
+    soundLayers,
+    stack.soundClips,
+    1.0,
+    stack.masterDb,
+  );
+  expect(startedMedia).toEqual([voiceBuf]);
+  expect(pannedValues[pannedValues.length - 1]).toBeCloseTo(-0.5, 2);
+  expect(mixer.readMeters().channels[voiceId]?.reductionDb).toBeCloseTo(3.5, 1);
+  expect(mixer.master).toBeDefined();
+  mixer.setMasterDb(-6);
+});
+
+it("disconnects and resets wet delay and reverb tails immediately on pause, mute, and solo exclusion", async () => {
+  const {
+    defaultLayerStack,
+    placeSoundClip,
+    toggleLayerMuted,
+    toggleLayerSolo,
+    updateSoundChannel,
+    LEGACY_SOUND_IDS,
+  } = await import("./layers");
+  const { stemMixer } = await import("./Stems");
+
+  type TrackedNode = {
+    kind: string;
+    id: number;
+    targets: Set<TrackedNode>;
+    disconnected: boolean;
+    hasWetTail: boolean;
+    gain?: { value: number; setTargetAtTime: (v: number) => void; setValueAtTime: (v: number) => void; cancelScheduledValues: () => void };
+    connect: (dest: TrackedNode) => TrackedNode;
+    disconnect: () => void;
+  };
+
+  let nextId = 1;
+  const allNodes: TrackedNode[] = [];
+  const makeNode = (kind: string, extra: Record<string, unknown> = {}): TrackedNode => {
+    const node: TrackedNode = {
+      kind,
+      id: nextId++,
+      targets: new Set(),
+      disconnected: false,
+      hasWetTail: false,
+      connect(dest: TrackedNode) {
+        if (dest && typeof dest === "object") node.targets.add(dest);
+        return dest;
+      },
+      disconnect() {
+        node.targets.clear();
+        node.disconnected = true;
+      },
+      ...extra,
+    };
+    allNodes.push(node);
+    return node;
+  };
+
+  const outNode = makeNode("destination");
+  const fakeCtx = {
+    currentTime: 0,
+    sampleRate: 44100,
+    createBuffer: (ch: number, len: number) => ({
+      numberOfChannels: ch,
+      length: len,
+      getChannelData: () => new Float32Array(len),
+    }),
+    createBufferSource: () =>
+      makeNode("source", {
+        buffer: null,
+        playbackRate: { value: 1 },
+        start: () => {
+          // Feeding an impulse charges every currently connected delay/convolver tail.
+          for (const n of allNodes) {
+            if ((n.kind === "delay" || n.kind === "convolver") && !n.disconnected) {
+              n.hasWetTail = true;
+            }
+          }
+        },
+        stop: () => {},
+      }),
+    createGain: () => {
+      const gain = {
+        value: 1,
+        setTargetAtTime(v: number) {
+          gain.value = v;
+        },
+        setValueAtTime(v: number) {
+          gain.value = v;
+        },
+        cancelScheduledValues() {},
+      };
+      return makeNode("gain", { gain, channelCount: 2, channelCountMode: "max", channelInterpretation: "speakers" });
+    },
+    createDelay: () => makeNode("delay", { delayTime: { value: 0 } }),
+    createConvolver: () => makeNode("convolver", { buffer: null }),
+    createStereoPanner: () =>
+      makeNode("panner", { pan: { value: 0, setTargetAtTime: () => {} } }),
+  } as unknown as AudioContext;
+
+  const canReachOut = (start: TrackedNode): boolean => {
+    const seen = new Set<TrackedNode>();
+    const queue = [start];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      if (cur === outNode) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      if (cur.kind === "gain" && (cur.gain?.value ?? 1) === 0) continue;
+      for (const next of cur.targets) queue.push(next);
+    }
+    return false;
+  };
+
+  const liveWetTailsReachingOut = () =>
+    allNodes.filter((n) => (n.kind === "delay" || n.kind === "convolver") && n.hasWetTail && canReachOut(n));
+
+  const voiceId = LEGACY_SOUND_IDS.Voice;
+  const musicId = LEGACY_SOUND_IDS.Music;
+  let baseStack = defaultLayerStack();
+  baseStack = placeSoundClip(baseStack, {
+    layerId: voiceId,
+    mediaId: "a".repeat(32),
+    name: "Voice impulse",
+    atFrame: 0,
+    durationFrames: 90,
+    timelineTotal: 300,
+  })!.stack;
+  baseStack = updateSoundChannel(baseStack, voiceId, (prev) => ({
+    ...prev,
+    reverb: 80,
+    delay: 80,
+    enabled: { ...prev.enabled, room: true },
+  }));
+
+  const impulseBuf = { duration: 10, sampleRate: 44100, getChannelData: () => new Float32Array(44100) } as unknown as AudioBuffer;
+  const buffers = { ["a".repeat(32)]: impulseBuf };
+  const mixer = stemMixer(fakeCtx, outNode as unknown as AudioNode);
+  const tickWith = (st: typeof baseStack) =>
+    mixer.tick(
+      undefined,
+      buffers,
+      0.5,
+      1.0,
+      { track: "Mix", gain: 1, duck: false, reduceNoise: false },
+      st.layers.filter((l) => l.kind === "sound"),
+      st.soundClips,
+      0.5,
+      0,
+    );
+
+  // 1. Pause after impulse must immediately disconnect delay & reverb tails from master.
+  tickWith(baseStack);
+  expect(liveWetTailsReachingOut()).toHaveLength(2);
+  const firstWetIds = liveWetTailsReachingOut().map((n) => n.id);
+  mixer.pause();
+  expect(liveWetTailsReachingOut()).toHaveLength(0);
+
+  // 2. Resuming allocates fresh delay/reverb nodes (no stale impulse buffer) and mute cuts them immediately.
+  tickWith(baseStack);
+  const secondWetIds = liveWetTailsReachingOut().map((n) => n.id);
+  expect(secondWetIds).toHaveLength(2);
+  expect(secondWetIds).not.toEqual(firstWetIds);
+  const mutedStack = toggleLayerMuted(baseStack, voiceId);
+  tickWith(mutedStack);
+  expect(liveWetTailsReachingOut()).toHaveLength(0);
+
+  // 3. Soloing another layer (Music) excludes Voice and immediately disconnects Voice's wet tails.
+  tickWith(baseStack);
+  expect(liveWetTailsReachingOut()).toHaveLength(2);
+  const soloOtherStack = toggleLayerSolo(baseStack, musicId);
+  tickWith(soloOtherStack);
+  expect(liveWetTailsReachingOut()).toHaveLength(0);
+});
+
+it("preserves intentional silence on export when soloing an empty layer with a legacy Voice stem", async () => {
+  const { defaultLayerStack, syncLegacyStems, toggleLayerSolo, LEGACY_SOUND_IDS } = await import("./layers");
+  const { isSoundLayerAudible } = await import("./mixer");
+  const { stemMixer } = await import("./Stems");
+
+  const legacyVoice = { name: "voice.wav", id: "c".repeat(32), muted: false, level: 100 };
+  const initialStack = defaultLayerStack({ Voice: legacyVoice });
+  const soloEmptyEffects = toggleLayerSolo(initialStack, LEGACY_SOUND_IDS.Effects);
+  const syncedStems = syncLegacyStems(soloEmptyEffects);
+
+  // Preview silences Voice when empty Effects is soloed.
+  const soundLayers = soloEmptyEffects.layers.filter((l) => l.kind === "sound");
+  expect(isSoundLayerAudible(soundLayers, LEGACY_SOUND_IDS.Voice)).toBe(false);
+
+  const started: AudioBuffer[] = [];
+  const fakeCtx = {
+    currentTime: 0,
+    createBufferSource: () => {
+      const node = {
+        buffer: null as unknown as AudioBuffer,
+        playbackRate: { value: 1 },
+        connect: (d: unknown) => d,
+        start: () => started.push(node.buffer),
+        stop: () => {},
+        disconnect: () => {},
+      };
+      return node;
+    },
+    createGain: () => ({
+      gain: { value: 1, setTargetAtTime: () => {}, setValueAtTime: () => {}, cancelScheduledValues: () => {} },
+      connect: (d: unknown) => d,
+      disconnect: () => {},
+    }),
+  } as unknown as AudioContext;
+  const voiceBuf = { duration: 5, sampleRate: 44100, getChannelData: () => new Float32Array(44100) } as unknown as AudioBuffer;
+  const mixer = stemMixer(fakeCtx, {} as AudioNode);
+  mixer.tick(
+    syncedStems,
+    { [LEGACY_SOUND_IDS.Voice]: voiceBuf, Voice: voiceBuf, ["c".repeat(32)]: voiceBuf },
+    0.5,
+    1.0,
+    { track: "Mix", gain: 1, duck: false, reduceNoise: false },
+    soundLayers,
+    soloEmptyEffects.soundClips,
+    0.5,
+    0,
+  );
+  expect(started).toHaveLength(0);
+
+  // Export must NOT fall back to syncedStems.Voice (which omits solo) — it stays intentionally silent.
+  const silentWs = createWorkspace({ ...sampleProject(), stems: syncedStems, layers: soloEmptyEffects }, false);
+  silentWs.project.exportSource = "full";
+  const { req: silentReq } = buildBackendRequest(silentWs, "job_solo_empty_effects");
+  expect(silentReq.soundLayers).toBeUndefined();
+  expect(silentReq.soundClips).toBeUndefined();
+  expect(silentReq.stems).toBeUndefined();
+
+  // Without solo exclusion, the legacy Voice file exports normally via soundLayers (not duplicate stems).
+  const audibleWs = createWorkspace({ ...sampleProject(), stems: { Voice: legacyVoice }, layers: initialStack }, false);
+  audibleWs.project.exportSource = "full";
+  const { req: audibleReq } = buildBackendRequest(audibleWs, "job_legacy_voice_audible");
+  expect(audibleReq.soundLayers).toHaveLength(1);
+  expect(audibleReq.soundLayers![0]).toMatchObject({
+    id: LEGACY_SOUND_IDS.Voice,
+    mediaId: "c".repeat(32),
+    role: "Voice",
+  });
+  expect(audibleReq.stems).toBeUndefined();
+});
