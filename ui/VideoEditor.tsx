@@ -9,6 +9,22 @@ import { TickIcon } from "./EditorIcons";
 import { emptyEffects, type Effects } from "./effects";
 import { ExportPopover } from "./ExportPopover";
 import { buildEditorMentionControl, useEditors } from "./Handoff";
+import {
+  addLayer,
+  dropClipOntoPictureLayer,
+  layerHasContent,
+  removeLayer,
+  renameLayer,
+  reorderLayer,
+  resolveLayerStack,
+  splitLayerGroups,
+  syncLegacyStems,
+  toggleLayerHidden,
+  toggleLayerMuted,
+  type LayerKind,
+  type LayerStack,
+  type TimelineLayer,
+} from "./layers";
 import { LeftRail, LEFT_TABS } from "./LeftRail";
 import { importVideoFile, useMedia, type Media } from "./media";
 import { PictureStage } from "./PictureStage";
@@ -534,11 +550,15 @@ function EditorStudio({
   const { notes, sequence } = cut;
   const hasFootage = Boolean(project.media || sequence.clips.length > 0);
   const isLegacySampleFilm = Boolean(!project.media && sequence.clips.length > 0);
+  const layerStack = useMemo(() => resolveLayerStack(project), [project]);
+  const soundLayers = useMemo(() => splitLayerGroups(layerStack).soundLayers, [layerStack]);
   const source = useMedia(store, project.media?.id);
-  const stemPeaks = useStemWaveforms(store, project.stems);
+  const stemPeaks = useStemWaveforms(store, project.stems, soundLayers);
   const layout = useEditorLayout();
   const { dragging, dropStatus, dropHandlers } = useFileDrop(store, addMedia);
   const [pendingCut, setPendingCut] = useState<{ next: Cut; count: number }>();
+  const [pendingRemoveLayer, setPendingRemoveLayer] = useState<TimelineLayer>();
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -737,12 +757,55 @@ function EditorStudio({
     seek(target < 0 ? span.start : target, false, next.sequence);
   }
 
+  function commitLayers(nextStack: LayerStack, withUndo = false) {
+    const nextProject = {
+      ...project,
+      layers: nextStack,
+      stems: syncLegacyStems(nextStack),
+    };
+    patch({
+      project: nextProject,
+      revision: revision + 1,
+      undoCut: withUndo ? { cut, frame, range, selected, project } : undefined,
+      undo: undefined,
+    });
+  }
+
+  function handleAddLayer(kind: LayerKind) {
+    const { stack, layer } = addLayer(layerStack, kind);
+    commitLayers(stack, true);
+    setSelectedLayerId(layer.id);
+    if (kind === "picture") layout.setRightTab("look");
+    else if (kind === "text") layout.setRightTab("text");
+    else layout.setRightTab("mix");
+  }
+
+  function handleSelectLayer(layer: TimelineLayer) {
+    setSelectedLayerId(layer.id);
+    if (layer.kind === "picture") layout.setRightTab("look");
+    else if (layer.kind === "text") layout.setRightTab("text");
+    else layout.setRightTab("mix");
+  }
+
+  function handleRequestRemoveLayer(layer: TimelineLayer) {
+    if (layerHasContent(layerStack, layer.id, marks.captions.length > 0)) {
+      setPendingRemoveLayer(layer);
+    } else {
+      commitLayers(removeLayer(layerStack, layer.id), true);
+      if (selectedLayerId === layer.id) setSelectedLayerId(null);
+    }
+  }
+
   function handleUndo() {
     if (state.undoCut) {
       const snapshot = state.undoCut;
       layout.setComparing(false);
       patch({
-        ...snapshot,
+        cut: snapshot.cut,
+        frame: snapshot.frame,
+        range: snapshot.range,
+        selected: snapshot.selected,
+        ...(snapshot.project ? { project: snapshot.project } : {}),
         revision: revision + 1,
         undoCut: undefined,
         undo: undefined,
@@ -822,10 +885,33 @@ function EditorStudio({
         </div>
       )}
 
+      {pendingRemoveLayer && (
+        <div className="lv-confirm" role="alertdialog" aria-label={`Remove ${pendingRemoveLayer.name}`}>
+          <p>Remove “{pendingRemoveLayer.name}” and its clips? You can undo this.</p>
+          <div className="lv-actions">
+            <button
+              type="button"
+              className="lv-key lv-key-main"
+              onClick={() => {
+                const id = pendingRemoveLayer.id;
+                setPendingRemoveLayer(undefined);
+                commitLayers(removeLayer(layerStack, id), true);
+                if (selectedLayerId === id) setSelectedLayerId(null);
+              }}
+            >
+              Remove
+            </button>
+            <button type="button" className="lv-key" onClick={() => setPendingRemoveLayer(undefined)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         ref={layout.shellRef}
         className="lv-ed"
-        hidden={!!pendingCut}
+        hidden={!!pendingCut || !!pendingRemoveLayer}
         data-l={layout.leftOpen ? "1" : "0"}
         data-r={layout.rightOpen ? "1" : "0"}
         data-open={layout.drawer}
@@ -971,6 +1057,8 @@ function EditorStudio({
           store={store}
           sourceUrl={source?.url}
           project={project}
+          layerStack={layerStack}
+          onChangeLayers={(next) => commitLayers(next, false)}
           cut={cut}
           duration={total}
           frame={frame}
@@ -998,6 +1086,7 @@ function EditorStudio({
           onNewFilm={onNewFilm}
           store={store}
           stems={project.stems}
+          layerStack={layerStack}
           media={project.media}
           url={source?.url}
           sequence={sequence}
@@ -1058,6 +1147,9 @@ function EditorStudio({
           frame={frame}
           revision={revision}
           project={project}
+          layerStack={layerStack}
+          selectedLayerId={selectedLayerId}
+          onChangeLayers={(next) => commitLayers(next, false)}
           stems={project.stems}
           sequence={sequence}
           sourceUrl={project.media ? (source?.url ?? "") : isLegacySampleFilm ? sampleSource : ""}
@@ -1127,6 +1219,21 @@ function EditorStudio({
           sourceUrl={source?.url}
           stems={project.stems}
           stemPeaks={stemPeaks}
+          layerStack={layerStack}
+          selectedLayerId={selectedLayerId}
+          onSelectLayer={handleSelectLayer}
+          onAddLayer={handleAddLayer}
+          onRenameLayer={(id, name) => commitLayers(renameLayer(layerStack, id, name), true)}
+          onToggleLayerHidden={(id) => commitLayers(toggleLayerHidden(layerStack, id), true)}
+          onToggleLayerMuted={(id) => commitLayers(toggleLayerMuted(layerStack, id), true)}
+          onRequestRemoveLayer={handleRequestRemoveLayer}
+          onReorderLayer={(srcId, dstId) => commitLayers(reorderLayer(layerStack, srcId, dstId), true)}
+          onDropClip={(drop) => {
+            const dropped = dropClipOntoPictureLayer(layerStack, drop);
+            commitLayers(dropped.stack, true);
+            setSelectedLayerId(dropped.layerId);
+            layout.setRightTab("look");
+          }}
           notes={notes}
           selectedNoteId={selected}
           defaultAgentName={selectedAgentName}
