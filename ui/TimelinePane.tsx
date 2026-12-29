@@ -32,6 +32,7 @@ type Props = Span & {
   zoom: number;
   onZoom: (zoom: number) => void;
   onTransition: () => void;
+  onSelectTrack?: (kind: "picture" | "text" | "sound") => void;
   onOpenNote: (note: Note) => void;
   captions: Array<Span & { text: string }>;
   beats: number[];
@@ -135,6 +136,7 @@ export function TimelinePane({
   captions,
   beats,
   onTransition,
+  onSelectTrack,
   onOpenNote,
 }: Props) {
   const total = Math.max(1, lengthOf(sequence));
@@ -353,11 +355,11 @@ export function TimelinePane({
         <div className="lv-labs">
           <span className="lv-corner" />
           <span>Changes</span>
-          <span>Picture</span>
-          <span>Titles</span>
-          <span>Voice</span>
-          <span>Music</span>
-          <span>Effects</span>
+          <button type="button" className="lv-lab-pick" onClick={() => onSelectTrack?.("picture")}>Picture</button>
+          <button type="button" className="lv-lab-pick" onClick={() => onSelectTrack?.("text")}>Titles</button>
+          <button type="button" className="lv-lab-pick" onClick={() => onSelectTrack?.("sound")}>Voice</button>
+          <button type="button" className="lv-lab-pick" onClick={() => onSelectTrack?.("sound")}>Music</button>
+          <button type="button" className="lv-lab-pick" onClick={() => onSelectTrack?.("sound")}>Effects</button>
         </div>
 
         <div className="lv-tl-wrap">

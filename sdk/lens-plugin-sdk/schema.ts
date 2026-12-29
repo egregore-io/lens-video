@@ -1,11 +1,11 @@
-/* Generated from Lens src/plugin/schema/generated.ts by scripts/generate-plugin-sdk.mjs. Do not edit by hand. */
+/* Synced from Lens src/plugin/schema/generated.ts. */
 /* Generated from src/plugin/schema/lens-plugin-manifest.schema.json.
  * Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
  */
 import type {
   PaneContextOpenSpec,
   PaneContextRequirement,
-} from "./hostTypes";
+} from "@/ui/workbench/protocol/paneContextBinding";
 import type { PluginInteropDeclaration } from "./interopTypes";
 import { validateInterop, validateInteropSchema } from "./schemaInterop";
 
@@ -430,6 +430,7 @@ const SURFACE_FIELDS = [
   "regionClaim",
   "companionOf",
   "cardinality",
+  "wholeScreen",
   "initialState"
 ] as const;
 const RAIL_FIELDS = [
@@ -534,7 +535,8 @@ const FILE_EDITOR_FIELDS = [
   "title",
   "extensions",
   "binaryCapable",
-  "maxEditBytes"
+  "maxEditBytes",
+  "wholeScreen"
 ] as const;
 const FILE_EDITOR_EXTENSION_PATTERN = new RegExp("^\\.[a-z0-9][a-z0-9._-]{0,31}$");
 const FILE_EDITOR_MAX_EDIT_BYTES_MAX = 1073741824;
@@ -905,6 +907,14 @@ const GATE_FIXES = {
     "violation": "maxEditBytes must be a positive integer up to 1073741824",
     "fix": "Use a positive byte ceiling such as 52428800"
   },
+  "surfaceWholeScreenInvalid": {
+    "violation": "surface wholeScreen declaration is invalid",
+    "fix": "Use { eligible?: boolean, leftTabs?: (up to 4), rightTabs?: (up to 4) } with unique id and label on each tab"
+  },
+  "fileEditorWholeScreenInvalid": {
+    "violation": "file editor wholeScreen declaration is invalid",
+    "fix": "Use { eligible?: boolean, leftTab?: { id, label, icon? }, rightTabs?: (up to 4) } with unique id and label on each tab"
+  },
   "panePickerRegionInvalid": {
     "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
     "fix": "Use \"main\", \"right\", or \"floating\""
@@ -1231,7 +1241,7 @@ const GATE_FIXES = {
     "fix": "Use a JSON object for each store"
   },
   "dataStoreSlugInvalid": {
-    "violation": "invalid store slug",
+    "violation": "invalid C24 store slug",
     "fix": "Use a lowercase slug matching ^[a-z][a-z0-9-]{0,63}$"
   },
   "dataStoreSlugDuplicate": {
@@ -1372,7 +1382,7 @@ const GATE_FIXES = {
   },
   "dataExtensionTargetStoreInvalid": {
     "violation": "invalid targetStore",
-    "fix": "Use a valid store slug or omit targetStore"
+    "fix": "Use a valid C24 store slug or omit targetStore"
   },
   "dataExtensionIndexPathsInvalid": {
     "violation": "indexPaths must be an array of field identifier strings",
@@ -1495,6 +1505,34 @@ export interface PluginReferenceKindContribution {
   surface: string;
 }
 
+/** A whole-screen left-rail tab declared by a plugin surface or file editor. */
+export interface PluginWholeScreenLeftTabDeclaration {
+  id: string;
+  label: string;
+  icon?: string;
+}
+
+/** A whole-screen right-drawer tab declared by a plugin surface or file editor. */
+export interface PluginWholeScreenRightTabDeclaration {
+  id: string;
+  label: string;
+  defaultOpen?: boolean;
+}
+
+/** Optional whole-screen declaration on a plugin surface. Lens owns the layout. */
+export interface PluginSurfaceWholeScreenDeclaration {
+  eligible?: boolean;
+  leftTabs?: readonly PluginWholeScreenLeftTabDeclaration[];
+  rightTabs?: readonly PluginWholeScreenRightTabDeclaration[];
+}
+
+/** Optional whole-screen declaration on a plugin file editor. */
+export interface PluginFileEditorWholeScreenDeclaration {
+  eligible?: boolean;
+  leftTab?: PluginWholeScreenLeftTabDeclaration;
+  rightTabs?: readonly PluginWholeScreenRightTabDeclaration[];
+}
+
 /** A file editor/viewer contributed for the Files `fileEditors` seat. */
 export interface PluginFileEditorContribution {
   id: string;
@@ -1502,6 +1540,7 @@ export interface PluginFileEditorContribution {
   extensions: readonly string[];
   binaryCapable: boolean;
   maxEditBytes: number;
+  wholeScreen?: PluginFileEditorWholeScreenDeclaration;
 }
 
 export type PluginPeekMode = "description" | "custom";
@@ -1550,6 +1589,7 @@ interface PluginSurfaceContributionBase {
   regionClaim?: RegionClaim;
   companionOf?: string;
   cardinality?: 1;
+  wholeScreen?: PluginSurfaceWholeScreenDeclaration;
   initialState?: Readonly<Record<string, unknown>>;
 }
 
@@ -2062,6 +2102,39 @@ export function validateRawPluginManifest(
           "surfaceInitialStateInvalid",
         );
       }
+      if (surface.wholeScreen !== undefined) {
+        const ws = surface.wholeScreen;
+        const validLeftTab = (t: unknown) =>
+          isRecord(t) &&
+          !firstExtraKey(t, ["id", "label", "icon"]) &&
+          !!stringValue(t.id) &&
+          !!stringValue(t.label) &&
+          (t.icon === undefined || !!stringValue(t.icon));
+        const validRightTab = (t: unknown) =>
+          isRecord(t) &&
+          !firstExtraKey(t, ["id", "label", "defaultOpen"]) &&
+          !!stringValue(t.id) &&
+          !!stringValue(t.label) &&
+          (t.defaultOpen === undefined || typeof t.defaultOpen === "boolean");
+        const uniqueTabIds = (items: unknown[]) => {
+          const seen = new Set<string>();
+          for (const item of items) {
+            const id = isRecord(item) ? stringValue(item.id) : null;
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
+          }
+          return true;
+        };
+        if (
+          !isRecord(ws) ||
+          !!firstExtraKey(ws, ["eligible", "leftTabs", "rightTabs"]) ||
+          (ws.eligible !== undefined && typeof ws.eligible !== "boolean") ||
+          (ws.leftTabs !== undefined && (!Array.isArray(ws.leftTabs) || ws.leftTabs.length > 4 || !ws.leftTabs.every(validLeftTab) || !uniqueTabIds(ws.leftTabs))) ||
+          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 4 || !ws.rightTabs.every(validRightTab) || !uniqueTabIds(ws.rightTabs)))
+        ) {
+          return fail(folder, `${locus}.wholeScreen`, "surfaceWholeScreenInvalid");
+        }
+      }
     }
 
     for (const [index, panePicker] of ((raw.contributes.panePicker ?? []) as unknown[]).entries()) {
@@ -2198,6 +2271,39 @@ export function validateRawPluginManifest(
         editor.maxEditBytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
       ) {
         return fail(folder, `${locus}.maxEditBytes`, "fileEditorMaxEditBytesInvalid");
+      }
+      if (editor.wholeScreen !== undefined) {
+        const ws = editor.wholeScreen;
+        const validLeftTab = (t: unknown) =>
+          isRecord(t) &&
+          !firstExtraKey(t, ["id", "label", "icon"]) &&
+          !!stringValue(t.id) &&
+          !!stringValue(t.label) &&
+          (t.icon === undefined || !!stringValue(t.icon));
+        const validRightTab = (t: unknown) =>
+          isRecord(t) &&
+          !firstExtraKey(t, ["id", "label", "defaultOpen"]) &&
+          !!stringValue(t.id) &&
+          !!stringValue(t.label) &&
+          (t.defaultOpen === undefined || typeof t.defaultOpen === "boolean");
+        const uniqueRightIds = (items: unknown[]) => {
+          const seen = new Set<string>();
+          for (const item of items) {
+            const id = isRecord(item) ? stringValue(item.id) : null;
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
+          }
+          return true;
+        };
+        if (
+          !isRecord(ws) ||
+          !!firstExtraKey(ws, ["eligible", "leftTab", "rightTabs"]) ||
+          (ws.eligible !== undefined && typeof ws.eligible !== "boolean") ||
+          (ws.leftTab !== undefined && !validLeftTab(ws.leftTab)) ||
+          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 4 || !ws.rightTabs.every(validRightTab) || !uniqueRightIds(ws.rightTabs)))
+        ) {
+          return fail(folder, `${locus}.wholeScreen`, "fileEditorWholeScreenInvalid");
+        }
       }
     }
 

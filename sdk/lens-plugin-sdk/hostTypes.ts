@@ -66,22 +66,30 @@ export type SurfaceUpdateOptions = Readonly<{
 export type ExtensionHeaderControlsProps = Readonly<{
   surfaceId?: string;
   active?: boolean;
+  pane?: Readonly<{ id?: string; title?: string; params?: Readonly<Record<string, unknown>> }>;
+  paneId?: string;
+  slot?: string;
 }>;
 
 export type SurfaceHeaderDescriptor = Readonly<{
-  title?: ReactNode;
-  subtitle?: ReactNode;
-  actions?: ReactNode;
+  title?: string;
+  subtitle?: string;
+  status?: Readonly<{ tone: "neutral" | "positive" | "warning" | "danger"; label: string }>;
+  tabStatus?: Readonly<{ tone: "neutral" | "positive" | "warning" | "danger"; label: string }>;
 }>;
 
-export type SurfaceHeaderHandle = Readonly<{
-  update(next: SurfaceHeaderDescriptor): void;
-  dispose(): void;
+export type SurfaceHeaderInstance = Readonly<{
+  surfaceInstanceId: string;
+  params: Readonly<Record<string, string>>;
 }>;
 
-export type SurfaceHeaderFactory = (args: {
-  params: Readonly<Record<string, unknown>>;
-}) => SurfaceHeaderDescriptor | SurfaceHeaderHandle | void;
+export type SurfaceHeaderHandle = {
+  getSnapshot(): SurfaceHeaderDescriptor | null;
+  subscribe(listener: () => void): () => void;
+  dispose?(): void;
+};
+
+export type SurfaceHeaderFactory = (instance: SurfaceHeaderInstance) => SurfaceHeaderHandle;
 
 export type ChatPaneBinding = Readonly<{
   kind?: string;

@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Film, MessageSquare, Plus, RotateCcw } from "lucide-react";
-import { useCommentMentions, type PluginInteropAPI } from "@lens/plugin";
+import {
+  useCommentMentions,
+  useWholeScreenActive,
+  useWholeScreenLeftHosted,
+  useWholeScreenRightControls,
+  useWholeScreenRightHosted,
+  type PluginInteropAPI,
+} from "@lens/plugin";
 import sampleSource from "../assets/context.webm?inline";
 import { detectAudioBeats } from "./audio";
 import { acceptEdit, committed, cues, recut, replaceNote, type Cut } from "./composition";
@@ -19,7 +26,8 @@ import { loadStems } from "./Stems";
 import { Agent, SampleHeader, SceneCover, Storyboard } from "./Storyboard";
 import type { VideoStorage } from "./storage";
 import { TimelinePane } from "./TimelinePane";
-import { useEditorLayout } from "./useEditorLayout";
+import { useEditorLayout, type RightTab } from "./useEditorLayout";
+import { clearVideoBarState, publishVideoBarState } from "./videoHeaderBridge";
 import {
   recordActivityEvent,
   useEditorWorkspace,
@@ -194,6 +202,7 @@ export function VideoEditor(props: Props = {}) {
     return (
       <EmptyEditorShell
         store={props.store}
+        projectScope={props.projectScope}
         error={ws.error}
         onAddMedia={ws.addMedia}
         onNewFilm={ws.createNewProject}
@@ -258,19 +267,44 @@ const EMPTY_NOTE_STUB: Note = {
 
 function EmptyEditorShell({
   store,
+  projectScope,
   error,
   onAddMedia,
   onNewFilm,
 }: {
   store?: VideoStorage;
+  projectScope?: string;
   error: string;
   onAddMedia: (media: Media) => void;
   onNewFilm: () => void;
 }) {
   const layout = useEditorLayout();
+  const wholeScreen = useWholeScreenActive();
+  const leftHosted = useWholeScreenLeftHosted("clips");
+  const rightHosted = useWholeScreenRightHosted("changes");
+  const rightControls = useWholeScreenRightControls();
   const { dragging, dropStatus, dropHandlers } = useFileDrop(store, onAddMedia);
   const videoRef = useRef<HTMLVideoElement>(null);
   const rangeFieldRef = useRef<HTMLTextAreaElement>(null);
+  const scopeKey = projectScope ?? "";
+
+  useEffect(() => {
+    publishVideoBarState(scopeKey, {
+      filmName: "Video",
+      hasFilm: false,
+      canUndo: false,
+      undoLabel: "Undo",
+      exportOpen: false,
+      onUndo: () => {},
+      onToggleExport: () => {},
+    });
+    return () => clearVideoBarState(scopeKey);
+  }, [scopeKey]);
+
+  const selectRightTab = (next: RightTab) => {
+    layout.setRightTab(next);
+    if (rightHosted) rightControls.openTab(next);
+  };
   const emptyMentions = useMemo(
     () => ({
       list: (node: React.ReactNode) => node,
@@ -297,6 +331,9 @@ function EmptyEditorShell({
         ref={layout.shellRef}
         className="lv-ed"
         data-empty="1"
+        data-ws={wholeScreen ? "1" : undefined}
+        data-ws-l={leftHosted ? "1" : undefined}
+        data-ws-r={rightHosted ? "1" : undefined}
         data-l={layout.leftOpen ? "1" : "0"}
         data-r={layout.rightOpen ? "1" : "0"}
         data-open={layout.drawer}
@@ -365,6 +402,8 @@ function EmptyEditorShell({
         </div>
 
         <LeftRail
+          wholeScreen={wholeScreen}
+          hosted={leftHosted}
           tab={layout.leftTab}
           onTab={layout.setLeftTab}
           store={store}
@@ -402,8 +441,10 @@ function EmptyEditorShell({
 
         <RightRail
           empty
+          wholeScreen={wholeScreen}
+          hosted={rightHosted}
           tab={layout.rightTab}
-          onTab={layout.setRightTab}
+          onTab={selectRightTab}
           tool={undefined}
           onTool={() => {}}
           waitingCount={0}
@@ -537,6 +578,14 @@ function EditorStudio({
   const source = useMedia(store, project.media?.id);
   const stemPeaks = useStemWaveforms(store, project.stems);
   const layout = useEditorLayout();
+  const wholeScreen = useWholeScreenActive();
+  const leftHosted = useWholeScreenLeftHosted("clips");
+  const rightHosted = useWholeScreenRightHosted("changes");
+  const rightControls = useWholeScreenRightControls();
+  const selectRightTab = (next: RightTab) => {
+    layout.setRightTab(next);
+    if (rightHosted) rightControls.openTab(next);
+  };
   const { dragging, dropStatus, dropHandlers } = useFileDrop(store, addMedia);
   const [pendingCut, setPendingCut] = useState<{ next: Cut; count: number }>();
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
@@ -615,7 +664,7 @@ function EditorStudio({
 
   function openNote(note: Note) {
     const isReady = note.status === "Ready";
-    layout.setRightTab("changes");
+    selectRightTab("changes");
     layout.setDrawer("");
     layout.setComparing(isReady);
     patch({
@@ -632,7 +681,7 @@ function EditorStudio({
       patch({ body: body || current.body, revising: current.id });
     }
     layout.setComparing(false);
-    layout.setRightTab("changes");
+    selectRightTab("changes");
     requestAnimationFrame(() => rangeFieldRef.current?.focus());
   }
 
@@ -642,7 +691,7 @@ function EditorStudio({
     if (layout.exportOpen) {
       patch({ project: { ...project, preset: follow ? "Vertical" : "Source" } });
     }
-    layout.setRightTab("look");
+    selectRightTab("look");
     if (frame < range.start || frame >= range.end) seek(range.start, false);
   }
 
@@ -667,7 +716,7 @@ function EditorStudio({
       range: { start: layers[0].start, end: layers[0].end },
       selected: null,
     });
-    layout.setRightTab("text");
+    selectRightTab("text");
     layout.setTool(undefined);
     seek(layers[0].start, false);
   }
@@ -783,6 +832,26 @@ function EditorStudio({
             : "16 / 9";
 
   const hasUndo = Boolean(state.undoCut || state.undo);
+  const undoLabel = state.undoCut ? "Undo cut" : state.undo ? "Undo accept" : "Undo";
+  const scopeKey = projectScope ?? "";
+  const undoActionRef = useRef(handleUndo);
+  undoActionRef.current = handleUndo;
+  const exportToggleRef = useRef(() => layout.setExportOpen(!layout.exportOpen));
+  exportToggleRef.current = () => layout.setExportOpen(!layout.exportOpen);
+
+  useEffect(() => {
+    publishVideoBarState(scopeKey, {
+      filmName: project.name,
+      hasFilm: hasFootage,
+      canUndo: hasUndo,
+      undoLabel,
+      exportOpen: layout.exportOpen,
+      onUndo: () => undoActionRef.current(),
+      onToggleExport: () => exportToggleRef.current(),
+    });
+  }, [scopeKey, project.name, hasFootage, hasUndo, undoLabel, layout.exportOpen]);
+
+  useEffect(() => () => clearVideoBarState(scopeKey), [scopeKey]);
 
   return (
     <div
@@ -826,6 +895,9 @@ function EditorStudio({
         ref={layout.shellRef}
         className="lv-ed"
         hidden={!!pendingCut}
+        data-ws={wholeScreen ? "1" : undefined}
+        data-ws-l={leftHosted ? "1" : undefined}
+        data-ws-r={rightHosted ? "1" : undefined}
         data-l={layout.leftOpen ? "1" : "0"}
         data-r={layout.rightOpen ? "1" : "0"}
         data-open={layout.drawer}
@@ -966,6 +1038,8 @@ function EditorStudio({
         </div>
 
         <LeftRail
+          wholeScreen={wholeScreen}
+          hosted={leftHosted}
           tab={layout.leftTab}
           onTab={layout.setLeftTab}
           store={store}
@@ -1041,8 +1115,10 @@ function EditorStudio({
 
         <RightRail
           empty={!hasFootage}
+          wholeScreen={wholeScreen}
+          hosted={rightHosted}
           tab={layout.rightTab}
-          onTab={layout.setRightTab}
+          onTab={selectRightTab}
           tool={layout.tool}
           onTool={layout.setTool}
           waitingCount={waitingCount}
@@ -1142,7 +1218,10 @@ function EditorStudio({
           zoom={layout.zoom}
           onZoom={layout.setZoom}
           onTransition={() => {
-            layout.setRightTab("look");
+            selectRightTab("look");
+          }}
+          onSelectTrack={(kind) => {
+            selectRightTab(kind === "sound" ? "mix" : kind === "text" ? "text" : "look");
           }}
           onOpenNote={openNote}
           onSeek={(f) => seek(f)}
