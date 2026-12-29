@@ -28,6 +28,7 @@ Thank you for contributing to `lens-video`.
 
 ## Pull requests & releases
 
+- Branch from and target `nightly` for pull requests (`main` holds the released state).
 - Every pull request must pass CI on both `ubuntu-latest` and `windows-latest`.
 - Keep `lens-plugin.json` `version`, `package.json` `version`, and `pyproject.toml` `version` in sync when preparing a release.
 - Tagging `vX.Y.Z` builds and publishes the deterministic `.tgz` archive and `.sha256` checksum on GitHub Releases. Lens updates its bundled copy by pinning the new release archive and SHA-256.
