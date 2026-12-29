@@ -177,6 +177,68 @@ class FfmpegRuntimeAndRendererTest(unittest.TestCase):
             self.assertGreater(dur_slow, 2.3)
             self.assertLess(dur_slow, 3.1)
 
+            # Verify exact frame-accurate per-span vertical crop on a 4:3 (320x240) 30fps render:
+            # single-frame [2, 3) darkens ONLY frame 2; [6, 9) darkens ONLY frames 6, 7, 8 (first & last exact).
+            src_mp4 = root / "bright_43.mp4"
+            subprocess.run(
+                [
+                    shutil.which("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=white:s=320x240:r=30:d=1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src_mp4),
+                ],
+                check=True,
+            )
+            media_id = renderer._store_media_from_file(space, src_mp4)
+            job_span = mgr.start(space, {
+                "jobId": "job_mp4_crop_spans",
+                "mediaId": media_id,
+                "width": 320,
+                "height": 240,
+                "fps": 30,
+                "start": 0,
+                "end": 15,
+                "clips": [{"start": 0, "end": 15}],
+                "crop": "",
+                "cropSpans": [
+                    {"start": 0, "end": 2, "crop": ""},
+                    {"start": 2, "end": 3, "crop": "16:9"},
+                    {"start": 3, "end": 6, "crop": ""},
+                    {"start": 6, "end": 9, "crop": "16:9"},
+                    {"start": 9, "end": 15, "crop": ""},
+                ],
+                "captionsMode": "None",
+            })
+            st_span = job_span
+            deadline = time.time() + 30
+            while time.time() < deadline and st_span["status"] in ("provisioning", "queued", "running"):
+                time.sleep(0.2)
+                st_span = mgr.status(space, "job_mp4_crop_spans")
+            self.assertEqual(st_span["status"], "complete", st_span)
+            span_file = root / "decoded_span.mp4"
+            renderer._read_media_to_temp(space, st_span["output"], span_file)
+
+            raw_strips = subprocess.run(
+                [
+                    shutil.which("ffmpeg"), "-hide_banner", "-loglevel", "error",
+                    "-i", str(span_file),
+                    "-vf", "crop=320:10:0:5", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+                ],
+                capture_output=True, check=True,
+            ).stdout
+            frame_bytes = 320 * 10
+            frame_count = len(raw_strips) // frame_bytes
+            self.assertGreaterEqual(frame_count, 12)
+            lumas = [
+                sum(raw_strips[i * frame_bytes : (i + 1) * frame_bytes]) // frame_bytes
+                for i in range(frame_count)
+            ]
+            dark_frames = {2, 6, 7, 8}
+            for idx in range(12):
+                if idx in dark_frames:
+                    self.assertLess(lumas[idx], 25, f"expected dark crop matte at frame {idx}, luma={lumas[idx]}")
+                else:
+                    self.assertGreater(lumas[idx], 200, f"expected bright uncropped top at frame {idx}, luma={lumas[idx]}")
+
             # Simulate restart recovery: job left "running" on disk in a fresh RenderManager marks retryable failed.
             interrupted = space / "jobs" / "job_interrupted.json"
             interrupted.write_text(json.dumps({"jobId": "job_interrupted", "status": "running", "progress": 45}))
