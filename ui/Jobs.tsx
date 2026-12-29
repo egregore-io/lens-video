@@ -183,17 +183,48 @@ export function buildBackendRequest(w: Workspace, jobId: string): { req: Backend
     baseTextHidden,
   );
 
-  // Build unlimited sound layers list alongside legacy stems map for backward compatibility.
+  // Build discrete sound clips (cut independently of picture) plus legacy whole-layer audio.
+  const renderSoundClips: NonNullable<BackendRenderRequest["soundClips"]> = [];
   const renderSoundLayers: NonNullable<BackendRenderRequest["soundLayers"]> = [];
+  const layersWithExplicitClips = new Set<string>();
   for (const layer of soundLayers) {
-    if (!layer.media?.id || layer.muted || (layer.level ?? 100) <= 0) continue;
-    renderSoundLayers.push({
-      id: layer.id,
-      mediaId: layer.media.id,
-      muted: false,
-      level: layer.level ?? 100,
-      role: layer.legacyTrack ?? "",
-    });
+    const layerClips = (stack.soundClips ?? []).filter((c) => c.layerId === layer.id);
+    const role =
+      layer.legacyTrack ??
+      (layer.name.toLowerCase() === "voice"
+        ? "Voice"
+        : layer.name.toLowerCase() === "music"
+          ? "Music"
+          : "");
+    if (layerClips.length > 0) {
+      layersWithExplicitClips.add(layer.id);
+      if (layer.muted || (layer.level ?? 100) <= 0) continue;
+      for (const clip of layerClips) {
+        if (clip.end <= opts.start || clip.start >= opts.end) continue;
+        const effectiveLevel = Math.round(((layer.level ?? 100) * (clip.volume ?? 100)) / 100);
+        if (effectiveLevel <= 0) continue;
+        renderSoundClips.push({
+          id: clip.id,
+          layerId: layer.id,
+          mediaId: clip.mediaId,
+          start: clip.start,
+          end: clip.end,
+          sourceStart: clip.sourceStart,
+          fadeIn: clip.fadeIn,
+          fadeOut: clip.fadeOut,
+          level: effectiveLevel,
+          role,
+        });
+      }
+    } else if (layer.media?.id && !layer.muted && (layer.level ?? 100) > 0) {
+      renderSoundLayers.push({
+        id: layer.id,
+        mediaId: layer.media.id,
+        muted: false,
+        level: layer.level ?? 100,
+        role,
+      });
+    }
   }
 
   const captionsMode = w.project.captions ?? "Burn in";
@@ -220,6 +251,7 @@ export function buildBackendRequest(w: Workspace, jobId: string): { req: Backend
     ...(pictureOverlays.length ? { pictureOverlays } : {}),
     ...(textOverlays.length ? { textOverlays } : {}),
     ...(renderSoundLayers.length ? { soundLayers: renderSoundLayers } : {}),
+    ...(renderSoundClips.length ? { soundClips: renderSoundClips } : {}),
     filter: e?.filter ?? "Original",
     contrast: e?.contrast ?? 100,
     saturation: e?.saturation ?? 100,
@@ -229,7 +261,7 @@ export function buildBackendRequest(w: Workspace, jobId: string): { req: Backend
     fadeOut: e?.fadeOut ?? 0,
     captionsMode,
     ...(captionsMode === "Burn in" && vtt ? { subtitlesVtt: vtt } : {}),
-    ...(Object.keys(stems).length && !renderSoundLayers.length ? { stems } : {}),
+    ...(Object.keys(stems).length && !renderSoundLayers.length && !renderSoundClips.length && !layersWithExplicitClips.size ? { stems } : {}),
     duck: Boolean(fx.mix.duck),
     reduceNoise: Boolean(fx.mix.reduceNoise),
   };

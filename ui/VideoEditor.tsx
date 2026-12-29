@@ -20,16 +20,27 @@ import {
   addLayer,
   dropClipOntoPictureLayer,
   layerHasContent,
+  MIN_SOUND_CLIP_FRAMES,
+  moveSoundClip,
+  placeSoundClip,
   removeLayer,
+  removeSoundClip,
   renameLayer,
   reorderLayer,
   resolveLayerStack,
+  setSoundClipFades,
+  setSoundClipVolume,
   splitLayerGroups,
+  splitSoundClipAt,
   syncLegacyStems,
   toggleLayerHidden,
   toggleLayerMuted,
+  trimSoundClipEnd,
+  trimSoundClipStart,
   type LayerKind,
   type LayerStack,
+  type SoundClip,
+  type SoundLibraryItem,
   type TimelineLayer,
 } from "./layers";
 import { LeftRail, LEFT_TABS } from "./LeftRail";
@@ -249,6 +260,9 @@ export function VideoEditor(props: Props = {}) {
       projects={ws.projects}
       projectIndex={ws.index}
       onSelectProject={ws.setIndex}
+      soundLibrary={ws.soundLibrary}
+      onAddSoundToLibrary={ws.addSoundToLibrary}
+      onRemoveSoundFromLibrary={ws.removeSoundFromLibrary}
       onOpenLibrary={() => setLibrary(true)}
       onNewFilm={ws.createNewProject}
       state={ws.current}
@@ -564,6 +578,9 @@ function EditorStudio({
   projects,
   projectIndex,
   onSelectProject,
+  soundLibrary,
+  onAddSoundToLibrary,
+  onRemoveSoundFromLibrary,
   onOpenLibrary,
   onNewFilm,
   skills,
@@ -590,6 +607,9 @@ function EditorStudio({
   projects: Workspace[];
   projectIndex: number;
   onSelectProject: (index: number) => void;
+  soundLibrary: SoundLibraryItem[];
+  onAddSoundToLibrary: (item: SoundLibraryItem) => void;
+  onRemoveSoundFromLibrary: (id: string) => void;
   onOpenLibrary: () => void;
   onNewFilm: () => void;
   skills: VideoSkill[];
@@ -609,7 +629,7 @@ function EditorStudio({
   const layerStack = useMemo(() => resolveLayerStack(project), [project]);
   const soundLayers = useMemo(() => splitLayerGroups(layerStack).soundLayers, [layerStack]);
   const source = useMedia(store, project.media?.id);
-  const stemPeaks = useStemWaveforms(store, project.stems, soundLayers);
+  const stemPeaks = useStemWaveforms(store, project.stems, soundLayers, layerStack.soundClips);
   const layout = useEditorLayout();
   const wholeScreen = useWholeScreenActive();
   const leftHosted = useWholeScreenLeftHosted("clips");
@@ -623,6 +643,11 @@ function EditorStudio({
   const [pendingCut, setPendingCut] = useState<{ next: Cut; count: number }>();
   const [pendingRemoveLayer, setPendingRemoveLayer] = useState<TimelineLayer>();
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [selectedSoundClipId, setSelectedSoundClipId] = useState<string | null>(null);
+  const selectedSoundClip = useMemo(
+    () => (layerStack.soundClips ?? []).find((c) => c.id === selectedSoundClipId),
+    [layerStack.soundClips, selectedSoundClipId],
+  );
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -846,9 +871,133 @@ function EditorStudio({
 
   function handleSelectLayer(layer: TimelineLayer) {
     setSelectedLayerId(layer.id);
+    setSelectedSoundClipId(null);
     if (layer.kind === "picture") selectRightTab("look");
     else if (layer.kind === "text") selectRightTab("text");
     else selectRightTab("mix");
+  }
+
+  function resolveSoundTargetLayer(preferredLayerId?: string, category?: string): TimelineLayer | undefined {
+    if (preferredLayerId) {
+      const explicit = soundLayers.find((l) => l.id === preferredLayerId);
+      if (explicit) return explicit;
+    }
+    const selectedSound = selectedLayerId ? soundLayers.find((l) => l.id === selectedLayerId) : undefined;
+    if (selectedSound) return selectedSound;
+    if (category) {
+      const byCat = soundLayers.find((l) => l.name.toLowerCase() === category.toLowerCase());
+      if (byCat) return byCat;
+    }
+    return soundLayers[0];
+  }
+
+  function handlePlaceSound(
+    item: Pick<SoundLibraryItem, "mediaId" | "name" | "durationSec" | "category">,
+    atFrame = frame,
+    preferredLayerId?: string,
+  ) {
+    const target = resolveSoundTargetLayer(preferredLayerId, item.category);
+    if (!target) return;
+    const durationFrames = Math.max(MIN_SOUND_CLIP_FRAMES, Math.round(item.durationSec * FPS));
+    const placed = placeSoundClip(layerStack, {
+      layerId: target.id,
+      mediaId: item.mediaId,
+      name: item.name,
+      atFrame,
+      durationFrames,
+      sourceDuration: durationFrames,
+      timelineTotal: Math.max(total, MIN_SOUND_CLIP_FRAMES),
+    });
+    if (!placed) return;
+    commitLayers(placed.stack, true);
+    setSelectedLayerId(target.id);
+    setSelectedSoundClipId(placed.clip.id);
+    selectRightTab("mix");
+  }
+
+  async function handleLoadSoundFile(file: File, placeInFilm: boolean) {
+    if (!store) throw new Error("Storage unavailable.");
+    if (file.size > 32 * 1024 * 1024 || (file.type && !file.type.startsWith("audio/"))) {
+      throw new Error("Choose decodable audio up to 32 MiB and 30 minutes.");
+    }
+    let durationSec = 4;
+    if (typeof OfflineAudioContext !== "undefined") {
+      try {
+        const decoded = await new OfflineAudioContext(1, 1, 24000).decodeAudioData(await file.arrayBuffer());
+        if (!decoded.duration || decoded.duration > 1800) {
+          throw new Error("Choose decodable audio up to 32 MiB and 30 minutes.");
+        }
+        durationSec = decoded.duration;
+      } catch (err) {
+        if (err instanceof Error && err.message.includes("32 MiB")) throw err;
+        throw new Error("Choose decodable audio up to 32 MiB and 30 minutes.");
+      }
+    }
+    const mediaId = await store.putMedia(file);
+    const cleanName = file.name.replace(/\.[^.]+$/, "").trim().slice(0, 120) || file.name.slice(0, 120);
+    const targetLayer = resolveSoundTargetLayer();
+    const item: SoundLibraryItem = {
+      id: `sndlib-${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
+      mediaId,
+      name: cleanName,
+      durationSec,
+      category: targetLayer?.name,
+    };
+    onAddSoundToLibrary(item);
+    if (placeInFilm) {
+      handlePlaceSound(item, frame, targetLayer?.id);
+    }
+  }
+
+  function handleSelectSoundClip(clip: SoundClip | null) {
+    if (!clip) {
+      setSelectedSoundClipId(null);
+      return;
+    }
+    setSelectedSoundClipId(clip.id);
+    setSelectedLayerId(clip.layerId);
+    selectRightTab("mix");
+  }
+
+  function handleMoveSoundClip(clipId: string, targetStart: number, targetLayerId?: string) {
+    const next = moveSoundClip(layerStack, clipId, targetStart, Math.max(total, MIN_SOUND_CLIP_FRAMES), targetLayerId);
+    if (next !== layerStack) commitLayers(next, true);
+  }
+
+  function handleTrimSoundClipStart(clipId: string, nextStart: number) {
+    const next = trimSoundClipStart(layerStack, clipId, nextStart);
+    if (next !== layerStack) commitLayers(next, true);
+  }
+
+  function handleTrimSoundClipEnd(clipId: string, nextEnd: number) {
+    const next = trimSoundClipEnd(layerStack, clipId, nextEnd, Math.max(total, MIN_SOUND_CLIP_FRAMES));
+    if (next !== layerStack) commitLayers(next, true);
+  }
+
+  function handleSetSoundClipFades(clipId: string, delta: { fadeIn?: number; fadeOut?: number }) {
+    const next = setSoundClipFades(layerStack, clipId, delta);
+    if (next !== layerStack) commitLayers(next, true);
+  }
+
+  function handleSetSoundClipVolume(clipId: string, volume: number) {
+    const next = setSoundClipVolume(layerStack, clipId, volume);
+    if (next !== layerStack) commitLayers(next, true);
+  }
+
+  function handleSplitSoundClip(clipId: string, splitFrame: number) {
+    const split = splitSoundClipAt(layerStack, clipId, splitFrame);
+    if (!split) return;
+    commitLayers(split.stack, true);
+    setSelectedSoundClipId(split.rightClip.id);
+    setSelectedLayerId(split.rightClip.layerId);
+    selectRightTab("mix");
+  }
+
+  function handleRemoveSoundClip(clipId: string) {
+    const next = removeSoundClip(layerStack, clipId);
+    if (next === layerStack) return;
+    commitLayers(next, true);
+    if (selectedSoundClipId === clipId) setSelectedSoundClipId(null);
   }
 
   function handleRequestRemoveLayer(layer: TimelineLayer) {
@@ -1159,6 +1308,10 @@ function EditorStudio({
           project={project}
           layerStack={layerStack}
           onChangeLayers={(next) => commitLayers(next, false)}
+          soundLibrary={soundLibrary}
+          onLoadSoundFile={handleLoadSoundFile}
+          onPlaceSound={(item) => handlePlaceSound(item, frame)}
+          onRemoveSoundFromLibrary={onRemoveSoundFromLibrary}
           cut={cut}
           duration={total}
           frame={frame}
@@ -1251,6 +1404,12 @@ function EditorStudio({
           project={project}
           layerStack={layerStack}
           selectedLayerId={selectedLayerId}
+          selectedSoundClip={selectedSoundClip}
+          onClearSoundClip={() => setSelectedSoundClipId(null)}
+          onChangeSoundClipVolume={handleSetSoundClipVolume}
+          onChangeSoundClipFades={handleSetSoundClipFades}
+          onSplitSoundClip={handleSplitSoundClip}
+          onRemoveSoundClip={handleRemoveSoundClip}
           onChangeLayers={(next) => commitLayers(next, false)}
           stems={project.stems}
           sequence={sequence}
@@ -1323,7 +1482,9 @@ function EditorStudio({
           stemPeaks={stemPeaks}
           layerStack={layerStack}
           selectedLayerId={selectedLayerId}
+          selectedSoundClipId={selectedSoundClipId}
           onSelectLayer={handleSelectLayer}
+          onSelectSoundClip={handleSelectSoundClip}
           onAddLayer={handleAddLayer}
           onRenameLayer={(id, name) => commitLayers(renameLayer(layerStack, id, name), true)}
           onToggleLayerHidden={(id) => commitLayers(toggleLayerHidden(layerStack, id), true)}
@@ -1336,6 +1497,19 @@ function EditorStudio({
             setSelectedLayerId(dropped.layerId);
             selectRightTab("look");
           }}
+          onDropSound={(drop) => {
+            handlePlaceSound(
+              { mediaId: drop.mediaId, name: drop.name, durationSec: drop.durationSec },
+              drop.atFrame,
+              drop.layerId,
+            );
+          }}
+          onMoveSoundClip={handleMoveSoundClip}
+          onTrimSoundClipStart={handleTrimSoundClipStart}
+          onTrimSoundClipEnd={handleTrimSoundClipEnd}
+          onSetSoundClipFades={handleSetSoundClipFades}
+          onSplitSoundClip={handleSplitSoundClip}
+          onRemoveSoundClip={handleRemoveSoundClip}
           notes={notes}
           selectedNoteId={selected}
           defaultAgentName={selectedAgentName}

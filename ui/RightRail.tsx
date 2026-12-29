@@ -8,12 +8,15 @@ import { keyAt, valueAt, type Effects, type Key } from "./effects";
 import { Handoff, Send } from "./Handoff";
 import type { EditorAgent } from "./dispatch";
 import {
+  MIN_SPLIT_MARGIN_FRAMES,
   setSoundLayerLevel,
   splitLayerGroups,
   toggleLayerMuted,
   upsertTextLayerClip,
   type LayerStack,
+  type SoundClip,
 } from "./layers";
+import { FPS } from "./cut";
 import type { Project } from "./Project";
 import type { Sequence } from "./sequence";
 import type { VideoSkill } from "./skills";
@@ -88,6 +91,12 @@ type Props = {
   project: Project;
   layerStack?: LayerStack;
   selectedLayerId?: string | null;
+  selectedSoundClip?: SoundClip;
+  onClearSoundClip?: () => void;
+  onChangeSoundClipVolume?: (clipId: string, volume: number) => void;
+  onChangeSoundClipFades?: (clipId: string, delta: { fadeIn?: number; fadeOut?: number }) => void;
+  onSplitSoundClip?: (clipId: string, splitFrame: number) => void;
+  onRemoveSoundClip?: (clipId: string) => void;
   onChangeLayers?: (next: LayerStack) => void;
   stems?: Stems;
   sequence: Sequence;
@@ -153,6 +162,12 @@ export function RightRail(props: Props) {
     project,
     layerStack,
     selectedLayerId,
+    selectedSoundClip,
+    onClearSoundClip,
+    onChangeSoundClipVolume,
+    onChangeSoundClipFades,
+    onSplitSoundClip,
+    onRemoveSoundClip,
     onChangeLayers,
     stems,
     sequence,
@@ -685,6 +700,95 @@ export function RightRail(props: Props) {
 
         {activeTab === "mix" && (
           <div className="lv-settings-pane">
+            {selectedSoundClip && (
+              <div className="lv-snd-clip-card">
+                <div className="lv-snd-clip-head">
+                  <b>Only &ldquo;{selectedSoundClip.name}&rdquo;</b>
+                  {onClearSoundClip && (
+                    <button
+                      type="button"
+                      className="lv-tool"
+                      aria-label="Back to the whole layer"
+                      title="Back to the whole layer"
+                      onClick={onClearSoundClip}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                {onChangeSoundClipVolume &&
+                  renderSlider("Clip volume", selectedSoundClip.volume ?? 100, 0, 150, "%", (v) =>
+                    onChangeSoundClipVolume(selectedSoundClip.id, v),
+                  )}
+                {onChangeSoundClipFades && (() => {
+                  const clipDurSec = Math.max(0.1, (selectedSoundClip.end - selectedSoundClip.start) / FPS);
+                  const maxFade = Math.max(0.1, Math.round((clipDurSec - 0.05) * 10) / 10);
+                  return (
+                    <>
+                      <label className="lv-sl">
+                        <span>Clip fade in</span>
+                        <output>{selectedSoundClip.fadeIn.toFixed(1)} s</output>
+                        <i aria-hidden="true" />
+                        <input
+                          type="range"
+                          aria-label="Clip fade in"
+                          min={0}
+                          max={maxFade}
+                          step={0.1}
+                          value={selectedSoundClip.fadeIn}
+                          style={{ "--lv-v": `${Math.min(100, (selectedSoundClip.fadeIn / maxFade) * 100)}%` } as React.CSSProperties}
+                          onChange={(ev) =>
+                            onChangeSoundClipFades(selectedSoundClip.id, { fadeIn: Number(ev.target.value) })
+                          }
+                        />
+                      </label>
+                      <label className="lv-sl">
+                        <span>Clip fade out</span>
+                        <output>{selectedSoundClip.fadeOut.toFixed(1)} s</output>
+                        <i aria-hidden="true" />
+                        <input
+                          type="range"
+                          aria-label="Clip fade out"
+                          min={0}
+                          max={maxFade}
+                          step={0.1}
+                          value={selectedSoundClip.fadeOut}
+                          style={{ "--lv-v": `${Math.min(100, (selectedSoundClip.fadeOut / maxFade) * 100)}%` } as React.CSSProperties}
+                          onChange={(ev) =>
+                            onChangeSoundClipFades(selectedSoundClip.id, { fadeOut: Number(ev.target.value) })
+                          }
+                        />
+                      </label>
+                    </>
+                  );
+                })()}
+                <div className="lv-snd-clip-actions">
+                  {onSplitSoundClip && (
+                    <button
+                      type="button"
+                      className="lv-key"
+                      disabled={
+                        frame < selectedSoundClip.start + MIN_SPLIT_MARGIN_FRAMES ||
+                        frame > selectedSoundClip.end - MIN_SPLIT_MARGIN_FRAMES
+                      }
+                      onClick={() => onSplitSoundClip(selectedSoundClip.id, frame)}
+                    >
+                      Split at playhead
+                    </button>
+                  )}
+                  {onRemoveSoundClip && (
+                    <button
+                      type="button"
+                      className="lv-key"
+                      onClick={() => onRemoveSoundClip(selectedSoundClip.id)}
+                    >
+                      Take sound out
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <h4>Track</h4>
             <div className="lv-seg lv-seg-wrap" role="group" aria-label="Audio track">
               <button
@@ -696,7 +800,11 @@ export function RightRail(props: Props) {
               </button>
               {soundLayers.length > 0
                 ? soundLayers
-                    .filter((l) => Boolean(l.media?.id))
+                    .filter(
+                      (l) =>
+                        Boolean(l.media?.id) ||
+                        (layerStack?.soundClips ?? []).some((c) => c.layerId === l.id),
+                    )
                     .map((l) => {
                       const trackKey = l.legacyTrack ?? l.name;
                       return (
