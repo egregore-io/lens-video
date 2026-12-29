@@ -457,3 +457,14 @@ it("adds, renames, hides, mutes, reorders within kind, drops clips to make a lay
   );
   expect(afterOrder).toEqual(["B-roll", "Branch", "Picture"]);
 });
+
+it("opens Mixer, Text, and Look when selecting Sound, Titles, and Picture tracks in the timeline", () => {
+  renderFixture();
+  const rightTablist = screen.getByRole("tablist", { name: "Inspector tabs" });
+  fireEvent.click(screen.getByRole("button", { name: "Voice" }));
+  expect(within(rightTablist).getByRole("tab", { name: "Mixer" }).getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Titles" }));
+  expect(within(rightTablist).getByRole("tab", { name: "Text" }).getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Picture" }));
+  expect(within(rightTablist).getByRole("tab", { name: "Look" }).getAttribute("aria-selected")).toBe("true");
+});

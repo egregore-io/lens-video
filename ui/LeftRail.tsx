@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Check } from "lucide-react";
+import { BookOpen, Check, Clapperboard, Film, Music } from "lucide-react";
+import { WholeScreenLeftTab } from "@lens/plugin";
 import sampleSource from "../assets/context.webm?inline";
 import { Artwork, scenes as sampleScenes } from "./Artwork";
 import type { Cut } from "./composition";
@@ -38,6 +39,13 @@ export const LEFT_TABS: ReadonlyArray<{ id: LeftTab; label: string }> = [
   { id: "refs", label: "Lookbook" },
   { id: "plan", label: "Storyboard" },
 ];
+
+const LEFT_TAB_ICONS: Readonly<Record<LeftTab, typeof Film>> = {
+  clips: Film,
+  sound: Music,
+  refs: BookOpen,
+  plan: Clapperboard,
+};
 
 function ImportedClipGrid({
   url,
@@ -178,6 +186,8 @@ function SampleClipThumb({
 }
 
 type Props = {
+  wholeScreen?: boolean;
+  hosted?: boolean;
   tab: LeftTab;
   onTab: (tab: LeftTab) => void;
   store?: VideoStorage;
@@ -196,6 +206,8 @@ type Props = {
 };
 
 export function LeftRail({
+  wholeScreen = false,
+  hosted = false,
   tab,
   onTab,
   store,
@@ -232,24 +244,9 @@ export function LeftRail({
     onChangeProject({ ...project, ...delta, approved: false });
   };
 
-  return (
-    <section className="lv-left" aria-label="Film materials">
-      <div className="lv-tabs-drawer" role="tablist" aria-label="Left rail sections">
-        {LEFT_TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === item.id}
-            onClick={() => onTab(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
-      <div className="lv-scroll">
-        {tab === "clips" && (
+  const renderSection = (activeTab: LeftTab) => (
+    <>
+        {activeTab === "clips" && (
           <div className="lv-clips-wrap">
             {project?.media && sequence ? (
               <>
@@ -319,7 +316,7 @@ export function LeftRail({
           </div>
         )}
 
-        {tab === "sound" && (
+        {activeTab === "sound" && (
           project && onChangeProject ? (
             <div className="lv-sound-bin">
               <p className="lv-hint">Audio tracks loaded into this film. Import sound into any layer.</p>
@@ -359,7 +356,7 @@ export function LeftRail({
           )
         )}
 
-        {tab === "refs" && (
+        {activeTab === "refs" && (
           project && onChangeProject ? (
             <div className="lv-refs-panel">
               <p className="lv-hint">Visual direction for this film. Agents work towards it.</p>
@@ -386,7 +383,7 @@ export function LeftRail({
           )
         )}
 
-        {tab === "plan" && (
+        {activeTab === "plan" && (
           project && onChangeProject ? (
             <div className="lv-plan-panel">
               <h4>The story</h4>
@@ -485,17 +482,55 @@ export function LeftRail({
             </div>
           )
         )}
-      </div>
+    </>
+  );
 
-      <i
-        className="lv-grip lv-grip-l"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize left rail"
-        onPointerDown={(e) => {
-          if (e.button === 0) onStartResize(e.clientX, e.currentTarget, e.pointerId);
-        }}
-      />
-    </section>
+  return (
+    <>
+      {wholeScreen &&
+        LEFT_TABS.map((item, order) => (
+          <WholeScreenLeftTab
+            key={item.id}
+            id={item.id}
+            label={item.label}
+            Icon={LEFT_TAB_ICONS[item.id]}
+            order={order}
+          >
+            <div className="lv-editor lv-ws-panel" data-ws-rail-panel={item.id}>
+              <div className="lv-scroll">{renderSection(item.id)}</div>
+            </div>
+          </WholeScreenLeftTab>
+        ))}
+
+      {!hosted && (
+        <section className="lv-left" aria-label="Film materials">
+          <div className="lv-tabs-drawer" role="tablist" aria-label="Left rail sections">
+            {LEFT_TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                onClick={() => onTab(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="lv-scroll">{renderSection(tab)}</div>
+
+          <i
+            className="lv-grip lv-grip-l"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize left rail"
+            onPointerDown={(e) => {
+              if (e.button === 0) onStartResize(e.clientX, e.currentTarget, e.pointerId);
+            }}
+          />
+        </section>
+      )}
+    </>
   );
 }
