@@ -774,3 +774,149 @@ it("browser renderCut draws distinct overlay media decoders seeked to sourceStar
     globalThis.cancelAnimationFrame = origCancelRaf;
   }
 });
+
+it("cuts sound clips independently without overlap, fades linearly, and exports matching soundClips", async () => {
+  const {
+    defaultLayerStack,
+    moveSoundClip,
+    placeSoundClip,
+    removeSoundClip,
+    setSoundClipFades,
+    setSoundClipVolume,
+    soundClipEnvelope,
+    soundClipsOnLayer,
+    splitSoundClipAt,
+    trimSoundClipEnd,
+    trimSoundClipStart,
+    LEGACY_SOUND_IDS,
+  } = await import("./layers");
+  const { stemMixer } = await import("./Stems");
+
+  let stack = defaultLayerStack();
+  const voiceId = LEGACY_SOUND_IDS.Voice;
+
+  // Place first clip [30..150) (1s..5s) on Voice layer.
+  const first = placeSoundClip(stack, {
+    layerId: voiceId,
+    mediaId: "a".repeat(32),
+    name: "First words",
+    atFrame: 30,
+    durationFrames: 120,
+    sourceDuration: 300,
+    fadeIn: 0.5,
+    fadeOut: 0.5,
+    timelineTotal: 600,
+  });
+  expect(first).not.toBeNull();
+  stack = first!.stack;
+  expect(first!.clip.start).toBe(30);
+  expect(first!.clip.end).toBe(150);
+
+  // Placing a second clip at an overlapping frame (60) slides it after the first clip (150), never overlapping.
+  const second = placeSoundClip(stack, {
+    layerId: voiceId,
+    mediaId: "b".repeat(32),
+    name: "Second phrase",
+    atFrame: 60,
+    durationFrames: 90,
+    sourceDuration: 180,
+    timelineTotal: 600,
+  });
+  expect(second).not.toBeNull();
+  stack = second!.stack;
+  expect(second!.clip.start).toBe(150);
+  expect(second!.clip.end).toBe(240);
+
+  // Move second clip forward to 210, then attempt to move it back over first clip (100) -> clamps at 150.
+  stack = moveSoundClip(stack, second!.clip.id, 210, 600);
+  expect(soundClipsOnLayer(stack, voiceId)[1]!.start).toBe(210);
+  stack = moveSoundClip(stack, second!.clip.id, 100, 600);
+  expect(soundClipsOnLayer(stack, voiceId)[1]!.start).toBe(150);
+
+  // Shorten first clip from both ends: start 30->45 advances sourceStart by 15; end 150->135 leaves 90 frames.
+  stack = trimSoundClipStart(stack, first!.clip.id, 45);
+  stack = trimSoundClipEnd(stack, first!.clip.id, 135, 600);
+  const trimmedFirst = soundClipsOnLayer(stack, voiceId)[0]!;
+  expect(trimmedFirst.start).toBe(45);
+  expect(trimmedFirst.end).toBe(135);
+  expect(trimmedFirst.sourceStart).toBe(15);
+
+  // Set fades and verify linear envelope matches [0..1] ramps.
+  stack = setSoundClipFades(stack, trimmedFirst.id, { fadeIn: 1.0, fadeOut: 0.5 });
+  const faded = soundClipsOnLayer(stack, voiceId)[0]!;
+  expect(soundClipEnvelope(faded, 45 / 30)).toBeCloseTo(0, 3);
+  expect(soundClipEnvelope(faded, 60 / 30)).toBeCloseTo(0.5, 2);
+  expect(soundClipEnvelope(faded, 90 / 30)).toBeCloseTo(1.0, 3);
+  expect(soundClipEnvelope(faded, 127.5 / 30)).toBeCloseTo(0.5, 2);
+  expect(soundClipEnvelope(faded, 135 / 30)).toBe(0);
+
+  // Split first clip at frame 90 -> two contiguous clips with continuous sourceStart (15 and 60).
+  const split = splitSoundClipAt(stack, faded.id, 90);
+  expect(split).not.toBeNull();
+  stack = split!.stack;
+  expect(split!.leftClip.start).toBe(45);
+  expect(split!.leftClip.end).toBe(90);
+  expect(split!.leftClip.sourceStart).toBe(15);
+  expect(split!.leftClip.fadeOut).toBe(0);
+  expect(split!.rightClip.start).toBe(90);
+  expect(split!.rightClip.end).toBe(135);
+  expect(split!.rightClip.sourceStart).toBe(60);
+  expect(split!.rightClip.fadeIn).toBe(0);
+
+  // Remove split right clip and set volume on left clip.
+  stack = removeSoundClip(stack, split!.rightClip.id);
+  stack = setSoundClipVolume(stack, split!.leftClip.id, 80);
+  expect(soundClipsOnLayer(stack, voiceId)).toHaveLength(2);
+
+  // Export request emits discrete soundClips (and does not duplicate Voice in legacy stems/soundLayers).
+  const ws = createWorkspace({ ...sampleProject(), layers: stack }, false);
+  ws.project.exportSource = "full";
+  const { req } = buildBackendRequest(ws, "job_sound_clips");
+  expect(req.soundClips).toHaveLength(2);
+  expect(req.soundClips![0]).toMatchObject({
+    layerId: voiceId,
+    start: 45,
+    end: 90,
+    sourceStart: 15,
+    level: 80,
+  });
+  expect(req.soundLayers).toBeUndefined();
+  expect(req.stems).toBeUndefined();
+
+  // Verify stemMixer schedules playback independently on timeline time (not source video time) and applies fade envelope.
+  const startedOffsets: number[] = [];
+  const gainTargets: number[] = [];
+  const fakeCtx = {
+    currentTime: 0,
+    createBufferSource: () => ({
+      buffer: null as unknown,
+      playbackRate: { value: 1 },
+      connect: (dest: unknown) => dest,
+      start: (_when: number, offset: number) => startedOffsets.push(offset),
+      stop: () => {},
+      disconnect: () => {},
+    }),
+    createGain: () => ({
+      gain: { setTargetAtTime: (val: number) => gainTargets.push(val) },
+      connect: (dest: unknown) => dest,
+      disconnect: () => {},
+    }),
+  } as unknown as AudioContext;
+  const fakeBuf = { duration: 10, sampleRate: 44100, getChannelData: () => new Float32Array(44100) } as unknown as AudioBuffer;
+  const mixer = stemMixer(fakeCtx, {} as AudioNode);
+  // Timeline at frame 60 (2.0s) while picture sourceAt is 0.0s -> must still play clip at sourceStart(15/30) + (2.0 - 1.5) = 1.0s!
+  mixer.tick(
+    undefined,
+    { ["a".repeat(32)]: fakeBuf },
+    0.0,
+    1.0,
+    { track: "Mix", gain: 1, duck: false, reduceNoise: false },
+    stack.layers.filter((l) => l.kind === "sound"),
+    stack.soundClips,
+    60 / 30,
+  );
+  expect(startedOffsets).toHaveLength(1);
+  expect(startedOffsets[0]).toBeCloseTo(1.0, 2);
+  // Envelope at frame 60 is 0.5, clip volume is 0.8 -> effective gain 0.4.
+  expect(gainTargets[gainTargets.length - 1]).toBeCloseTo(0.4, 2);
+});

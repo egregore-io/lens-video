@@ -53,6 +53,18 @@ export type BackendRenderRequest = {
     level: number;
     role?: string;
   }>;
+  soundClips?: Array<{
+    id: string;
+    layerId: string;
+    mediaId: string;
+    start: number;
+    end: number;
+    sourceStart: number;
+    fadeIn: number;
+    fadeOut: number;
+    level: number;
+    role?: string;
+  }>;
   filter?: string;
   contrast?: number;
   saturation?: number;

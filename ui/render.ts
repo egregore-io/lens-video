@@ -314,7 +314,8 @@ export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progres
     input.preload="auto";
     const lanes=stemMixer(audio,out);
     const soundLayers = tracks?.layers ? splitLayerGroups(tracks.layers).soundLayers : undefined;
-    const buffers=tracks?await loadAudioLayerBuffers(tracks.store,soundEntriesFrom(tracks.stems,soundLayers),signal):{};
+    const soundClips = tracks?.layers?.soundClips;
+    const buffers=tracks?await loadAudioLayerBuffers(tracks.store,soundEntriesFrom(tracks.stems,soundLayers),signal,soundClips):{};
     const preparedOverlays = await prepareOverlayDecoders(
       tracks?.layers,
       tracks?.store,
@@ -383,7 +384,7 @@ export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progres
               if(input.playbackRate!==fx.speed)input.playbackRate=fx.speed;
               gain.gain.value=fx.volume;
               mix(fx);
-              lanes.tick(tracks?.stems,buffers,input.currentTime,fx.speed,fx.mix,soundLayers);
+              lanes.tick(tracks?.stems,buffers,input.currentTime,fx.speed,fx.mix,soundLayers,soundClips,frame/FPS);
               if(remember&&!fx.dissolve)previous.getContext("2d")?.drawImage(input,0,0,w,h);
               ctx.fillStyle = FILM_PALETTE.canvas;
               ctx.fillRect(0, 0, w, h);

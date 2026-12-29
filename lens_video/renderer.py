@@ -352,9 +352,20 @@ class RenderManager:
             cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-i", str(src_video)]
 
             next_input = 1
-            # Optional discrete audio layers (unlimited soundLayers preferred; falls back to legacy stems).
+            # Optional discrete audio clips (independent of picture cuts) + legacy soundLayers/stems.
             raw_sound_layers = req.get("soundLayers")
+            raw_sound_clips = req.get("soundClips")
             stem_inputs: list[tuple[str, str, int, float]] = []
+            sound_clip_inputs: list[tuple[str, str, int, dict[str, Any]]] = []
+            cached_audio_paths: dict[str, Path] = {}
+
+            def _audio_path_for(media_id: str) -> Path:
+                if media_id not in cached_audio_paths:
+                    cached_audio_paths[media_id] = _read_media_to_temp(
+                        space_root, media_id, tmp_dir / f"aud_{len(cached_audio_paths)}.audio"
+                    )
+                return cached_audio_paths[media_id]
+
             if isinstance(raw_sound_layers, list):
                 for idx_s, lane in enumerate(raw_sound_layers):
                     if not isinstance(lane, dict) or lane.get("muted") or not lane.get("mediaId"):
@@ -362,14 +373,12 @@ class RenderManager:
                     level = max(0.0, min(1.0, float(lane.get("level", 100)) / 100.0))
                     if level <= 0.0:
                         continue
-                    stem_file = _read_media_to_temp(
-                        space_root, str(lane["mediaId"]), tmp_dir / f"sound_{idx_s}.audio"
-                    )
+                    stem_file = _audio_path_for(str(lane["mediaId"]))
                     cmd.extend(["-i", str(stem_file)])
                     role = str(lane.get("role") or "")
                     stem_inputs.append((f"sl_{idx_s}", role, next_input, level))
                     next_input += 1
-            else:
+            elif not isinstance(raw_sound_clips, list):
                 stems = req.get("stems") or {}
                 for track in ("Voice", "Music", "Effects"):
                     lane = stems.get(track)
@@ -378,9 +387,26 @@ class RenderManager:
                     level = max(0.0, min(1.0, float(lane.get("level", 100)) / 100.0))
                     if level <= 0.0:
                         continue
-                    stem_file = _read_media_to_temp(space_root, str(lane["id"]), tmp_dir / f"stem_{track}.audio")
+                    stem_file = _audio_path_for(str(lane["id"]))
                     cmd.extend(["-i", str(stem_file)])
                     stem_inputs.append((track.lower(), track, next_input, level))
+                    next_input += 1
+
+            if isinstance(raw_sound_clips, list):
+                for idx_c, sc in enumerate(raw_sound_clips):
+                    if not isinstance(sc, dict) or not sc.get("mediaId"):
+                        continue
+                    sc_start = int(sc.get("start", 0))
+                    sc_end = int(sc.get("end", 0))
+                    if min(export_end, sc_end) <= max(export_start, sc_start):
+                        continue
+                    level = max(0.0, min(1.5, float(sc.get("level", 100)) / 100.0))
+                    if level <= 0.0:
+                        continue
+                    clip_file = _audio_path_for(str(sc["mediaId"]))
+                    cmd.extend(["-i", str(clip_file)])
+                    role = str(sc.get("role") or "")
+                    sound_clip_inputs.append((f"sc_{idx_c}", role, next_input, sc))
                     next_input += 1
 
             # Optional picture overlay inputs (any number of upper picture layers).
@@ -584,8 +610,8 @@ class RenderManager:
                 filters.append(f"[acat]{','.join(a_chain)}[asrc]")
                 mix_inputs.append("[asrc]")
 
-            voice_idx = None
-            music_idx = None
+            voice_labels: list[str] = []
+            music_labels: list[str] = []
             max_seg_end = max(sb for _, sb in segments)
             for tag, role, idx, level in stem_inputs:
                 label = f"[st_{tag}]"
@@ -617,22 +643,96 @@ class RenderManager:
                     filters.append(
                         f"{''.join(seg_labels)}concat=n={len(segments)}:v=0:a=1,{','.join(post_chain)}{label}"
                     )
-                if role == "Voice" and voice_idx is None:
-                    voice_idx = label
-                elif role == "Music" and music_idx is None:
-                    music_idx = label
+                if role == "Voice":
+                    voice_labels.append(label)
+                elif role == "Music":
+                    music_labels.append(label)
                 else:
                     mix_inputs.append(label)
 
-            if voice_idx and music_idx and req.get("duck"):
-                filters.append(f"{voice_idx}asplit=2[v_main][v_sc]")
-                filters.append(f"{music_idx}[v_sc]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=250[m_duck]")
+            # Discrete timeline-positioned sound clips: full-clip fades first, then export-window trim, speed, level, delay.
+            for tag, role, idx, sc in sound_clip_inputs:
+                clip_start = int(sc.get("start", 0))
+                clip_end = int(sc.get("end", 0))
+                clipped_start = max(export_start, clip_start)
+                clipped_end = min(export_end, clip_end)
+                if clipped_end <= clipped_start:
+                    continue
+                full_src_s = max(0.0, float(sc.get("sourceStart", 0)) / FPS_BASE)
+                full_dur_s = max(0.02, (clip_end - clip_start) / FPS_BASE)
+                crop_in_s = max(0.0, (clipped_start - clip_start) / FPS_BASE)
+                clipped_dur_s = max(0.02, (clipped_end - clipped_start) / FPS_BASE)
+                fade_in = max(0.0, min(full_dur_s, float(sc.get("fadeIn", 0))))
+                fade_out = max(0.0, min(max(0.0, full_dur_s - fade_in), float(sc.get("fadeOut", 0))))
+                level = max(0.0, min(1.5, float(sc.get("level", 100)) / 100.0))
+                delay_s = max(0.0, (clipped_start - export_start) / (FPS_BASE * speed))
+                label = f"[st_{tag}]"
+                clip_chain = [
+                    "aformat=sample_rates=44100:channel_layouts=stereo",
+                    f"apad=whole_dur={full_src_s + full_dur_s:.4f}",
+                    f"atrim=start={full_src_s:.4f}:duration={full_dur_s:.4f}",
+                    "asetpts=PTS-STARTPTS",
+                ]
+                if fade_in > 0.005:
+                    clip_chain.append(f"afade=t=in:st=0:d={fade_in:.4f}:curve=tri")
+                if fade_out > 0.005:
+                    fo_st = max(0.0, full_dur_s - fade_out)
+                    clip_chain.append(f"afade=t=out:st={fo_st:.4f}:d={fade_out:.4f}:curve=tri")
+                if crop_in_s > 0.0005 or abs(clipped_dur_s - full_dur_s) > 0.0005:
+                    clip_chain.append(f"atrim=start={crop_in_s:.4f}:duration={clipped_dur_s:.4f}")
+                    clip_chain.append("asetpts=PTS-STARTPTS")
+                if abs(speed - 1.0) > 1e-3:
+                    clip_chain.append(_atempo_chain(speed))
+                clip_chain.append(f"volume={level:.3f}")
+                if delay_s > 0.0005:
+                    body_lbl = f"[st_{tag}_body]"
+                    lead_lbl = f"[st_{tag}_lead]"
+                    filters.append(f"[{idx}:a]{','.join(clip_chain)}{body_lbl}")
+                    filters.append(
+                        f"anullsrc=r=44100:cl=stereo,atrim=0:{delay_s:.6f},asetpts=PTS-STARTPTS{lead_lbl}"
+                    )
+                    filters.append(
+                        f"{lead_lbl}{body_lbl}concat=n=2:v=0:a=1,apad=whole_dur={total_out_sec:.4f},atrim=0:{total_out_sec:.4f},asetpts=PTS-STARTPTS{label}"
+                    )
+                else:
+                    clip_chain.append(f"apad=whole_dur={total_out_sec:.4f}")
+                    clip_chain.append(f"atrim=0:{total_out_sec:.4f}")
+                    clip_chain.append("asetpts=PTS-STARTPTS")
+                    filters.append(f"[{idx}:a]{','.join(clip_chain)}{label}")
+                if role == "Voice":
+                    voice_labels.append(label)
+                elif role == "Music":
+                    music_labels.append(label)
+                else:
+                    mix_inputs.append(label)
+
+            voice_bus: str | None = None
+            if len(voice_labels) == 1:
+                voice_bus = voice_labels[0]
+            elif len(voice_labels) > 1:
+                filters.append(
+                    f"{''.join(voice_labels)}amix=inputs={len(voice_labels)}:duration=longest:normalize=0[voice_bus]"
+                )
+                voice_bus = "[voice_bus]"
+
+            music_bus: str | None = None
+            if len(music_labels) == 1:
+                music_bus = music_labels[0]
+            elif len(music_labels) > 1:
+                filters.append(
+                    f"{''.join(music_labels)}amix=inputs={len(music_labels)}:duration=longest:normalize=0[music_bus]"
+                )
+                music_bus = "[music_bus]"
+
+            if voice_bus and music_bus and req.get("duck"):
+                filters.append(f"{voice_bus}asplit=2[v_main][v_sc]")
+                filters.append(f"{music_bus}[v_sc]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=250[m_duck]")
                 mix_inputs.extend(["[v_main]", "[m_duck]"])
             else:
-                if voice_idx:
-                    mix_inputs.append(voice_idx)
-                if music_idx:
-                    mix_inputs.append(music_idx)
+                if voice_bus:
+                    mix_inputs.append(voice_bus)
+                if music_bus:
+                    mix_inputs.append(music_bus)
 
             out_audio = False
             if len(mix_inputs) == 1:

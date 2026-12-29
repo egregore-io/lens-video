@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CHUNK = 96 * 1024
 LIMIT = 128 * 1024 * 1024
@@ -111,6 +111,26 @@ class RenderSoundLayer(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
+class RenderSoundClip(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    layerId: str = Field(min_length=1, max_length=64)
+    mediaId: str = Field(pattern="^[a-f0-9]{32}$")
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    sourceStart: int = Field(default=0, ge=0)
+    fadeIn: float = Field(default=0.0, ge=0.0, le=3600.0)
+    fadeOut: float = Field(default=0.0, ge=0.0, le=3600.0)
+    level: int = Field(default=100, ge=0, le=150)
+    role: str = Field(default="", max_length=32)
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    @model_validator(mode="after")
+    def _validate_span(self) -> "RenderSoundClip":
+        if self.end <= self.start:
+            raise ValueError("soundClip end must be greater than start")
+        return self
+
+
 class RenderStart(RenderJobRef):
     mediaId: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     basePictureHidden: bool = False
@@ -126,6 +146,7 @@ class RenderStart(RenderJobRef):
     pictureOverlays: list[RenderPictureOverlay] | None = Field(default=None, max_length=64)
     textOverlays: list[RenderTextOverlay] | None = Field(default=None, max_length=128)
     soundLayers: list[RenderSoundLayer] | None = Field(default=None, max_length=64)
+    soundClips: list[RenderSoundClip] | None = Field(default=None, max_length=256)
     filter: str = Field(default="Original", max_length=32)
     contrast: int = Field(default=100, ge=0, le=200)
     saturation: int = Field(default=100, ge=0, le=200)

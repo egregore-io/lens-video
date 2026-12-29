@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { FPS } from "./cut";
 import { useMedia } from "./media";
-import type { SoundLayerMedia, TimelineLayer } from "./layers";
+import { soundClipEnvelope, type SoundClip, type SoundLayerMedia, type TimelineLayer } from "./layers";
 import type { VideoStorage } from "./storage";
 
 export const tracks = ["Voice", "Music", "Effects"] as const;
@@ -201,17 +202,19 @@ export function useStemBuffers(
   store?: VideoStorage,
   stems?: Stems,
   soundLayers?: readonly TimelineLayer[],
+  soundClips?: readonly SoundClip[],
 ) {
   const [data, set] = useState<{ buffers: Buffers; error?: string }>({ buffers: {} });
   const entries = soundEntriesFrom(stems, soundLayers);
-  const sig = entries.map((e) => `${e.id}:${e.mediaId ?? ""}`).join("|");
+  const clipSig = (soundClips ?? []).map((c) => c.mediaId).filter(Boolean).sort().join(",");
+  const sig = `${entries.map((e) => `${e.id}:${e.mediaId ?? ""}`).join("|")}#${clipSig}`;
 
   useEffect(() => {
     const ctl = new AbortController();
     set({ buffers: {} });
-    const hasAny = entries.some((e) => Boolean(e.mediaId));
+    const hasAny = entries.some((e) => Boolean(e.mediaId)) || (soundClips ?? []).some((c) => Boolean(c.mediaId));
     if (store && hasAny) {
-      void loadAudioLayerBuffers(store, entries, ctl.signal)
+      void loadAudioLayerBuffers(store, entries, ctl.signal, soundClips)
         .then((buffers) => {
           if (!ctl.signal.aborted) set({ buffers });
         })
@@ -228,20 +231,30 @@ export async function loadAudioLayerBuffers(
   store: VideoStorage,
   entries: readonly AudioLayerEntry[],
   signal: AbortSignal,
+  soundClips?: readonly SoundClip[],
 ): Promise<Buffers> {
   const buffers: Buffers = {};
   const byMediaId = new Map<string, AudioBuffer>();
-  for (const entry of entries) {
-    if (!entry.mediaId) continue;
-    let decoded = byMediaId.get(entry.mediaId);
+  const decodeMedia = async (mediaId: string): Promise<AudioBuffer> => {
+    let decoded = byMediaId.get(mediaId);
     if (!decoded) {
-      const blob = await store.getMedia(entry.mediaId, signal);
+      const blob = await store.getMedia(mediaId, signal);
       decoded = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(await blob.arrayBuffer());
       signal.throwIfAborted();
-      byMediaId.set(entry.mediaId, decoded);
+      byMediaId.set(mediaId, decoded);
     }
+    buffers[mediaId] = decoded;
+    return decoded;
+  };
+  for (const entry of entries) {
+    if (!entry.mediaId) continue;
+    const decoded = await decodeMedia(entry.mediaId);
     buffers[entry.id] = decoded;
     if (entry.legacyTrack) buffers[entry.legacyTrack] = decoded;
+  }
+  for (const clip of soundClips ?? []) {
+    if (!clip.mediaId) continue;
+    await decodeMedia(clip.mediaId);
   }
   return buffers;
 }
@@ -257,7 +270,7 @@ export async function loadStems(
 export function stemMixer(context: AudioContext, out: AudioNode) {
   const active = new Map<
     string,
-    { node: AudioBufferSourceNode; gain: GainNode; offset: number; when: number }
+    { node: AudioBufferSourceNode; gain: GainNode; offset: number; when: number; clipId?: string }
   >();
   function stop(key: string) {
     const item = active.get(key);
@@ -279,32 +292,89 @@ export function stemMixer(context: AudioContext, out: AudioNode) {
       speed: number,
       mix: { track: string; gain: number; duck: boolean; reduceNoise: boolean },
       soundLayers?: readonly TimelineLayer[],
+      soundClips?: readonly SoundClip[],
+      timelineAt?: number,
     ) {
       const entries = soundEntriesFrom(stems, soundLayers);
       const entryIds = new Set(entries.map((e) => e.id));
       for (const key of [...active.keys()]) {
         if (!entryIds.has(key)) stop(key);
       }
-      const voiceEntry = entries.find((e) => e.legacyTrack === "Voice" || e.name.toLowerCase() === "voice");
-      const voiceBuf = voiceEntry ? buffers[voiceEntry.id] : buffers.Voice;
-      let duck = false;
-      if (voiceBuf && mix.duck && voiceEntry && !voiceEntry.muted && voiceEntry.level > 0) {
-        const data = voiceBuf.getChannelData(0);
-        const i = Math.floor(at * voiceBuf.sampleRate);
-        duck = data.subarray(i, i + 1024).some((x) => Math.abs(x) > 0.035);
+      const clipsByLayer = new Map<string, SoundClip[]>();
+      for (const clip of soundClips ?? []) {
+        const list = clipsByLayer.get(clip.layerId) ?? [];
+        list.push(clip);
+        clipsByLayer.set(clip.layerId, list);
       }
+      const tlSec = timelineAt ?? at;
+
+      const voiceEntry = entries.find((e) => e.legacyTrack === "Voice" || e.name.toLowerCase() === "voice");
+      let duck = false;
+      if (mix.duck && voiceEntry && !voiceEntry.muted && voiceEntry.level > 0) {
+        const voiceClips = clipsByLayer.get(voiceEntry.id);
+        if (voiceClips && voiceClips.length > 0) {
+          const activeVoice = voiceClips.find((c) => tlSec >= c.start / FPS && tlSec < c.end / FPS);
+          const vBuf = activeVoice ? buffers[activeVoice.mediaId] : undefined;
+          if (activeVoice && vBuf) {
+            const vOffset = activeVoice.sourceStart / FPS + (tlSec - activeVoice.start / FPS);
+            const data = vBuf.getChannelData(0);
+            const idx = Math.floor(vOffset * vBuf.sampleRate);
+            const env = soundClipEnvelope(activeVoice, tlSec);
+            if (idx >= 0 && idx < data.length && env > 0.05) {
+              duck = data.subarray(idx, idx + 1024).some((x) => Math.abs(x * env) > 0.035);
+            }
+          }
+        } else {
+          const voiceBuf = buffers[voiceEntry.id] ?? buffers.Voice;
+          if (voiceBuf) {
+            const data = voiceBuf.getChannelData(0);
+            const i = Math.floor(at * voiceBuf.sampleRate);
+            duck = data.subarray(i, i + 1024).some((x) => Math.abs(x) > 0.035);
+          }
+        }
+      }
+
       for (const entry of entries) {
-        const buf = buffers[entry.id];
-        if (!buf || !entry.mediaId || entry.muted || entry.level <= 0 || at >= buf.duration) {
+        if (entry.muted || entry.level <= 0) {
           stop(entry.id);
           continue;
         }
+        const layerClips = clipsByLayer.get(entry.id);
+        let buf: AudioBuffer | undefined;
+        let offset = at;
+        let clipGain = 1;
+        let clipId: string | undefined;
+
+        if (layerClips && layerClips.length > 0) {
+          const activeClip = layerClips.find((c) => tlSec >= c.start / FPS && tlSec < c.end / FPS);
+          if (!activeClip) {
+            stop(entry.id);
+            continue;
+          }
+          buf = buffers[activeClip.mediaId];
+          offset = activeClip.sourceStart / FPS + (tlSec - activeClip.start / FPS);
+          const env = soundClipEnvelope(activeClip, tlSec);
+          clipGain = ((activeClip.volume ?? 100) / 100) * env;
+          clipId = activeClip.id;
+          if (!buf || offset < 0 || offset >= buf.duration) {
+            stop(entry.id);
+            continue;
+          }
+        } else {
+          buf = buffers[entry.id];
+          if (!buf || !entry.mediaId || at >= buf.duration) {
+            stop(entry.id);
+            continue;
+          }
+        }
+
         let item = active.get(entry.id);
         if (
           !item ||
+          item.clipId !== clipId ||
           item.node.buffer !== buf ||
           speed !== item.node.playbackRate.value ||
-          Math.abs(item.offset + (context.currentTime - item.when) * speed - at) > 0.12
+          Math.abs(item.offset + (context.currentTime - item.when) * speed - offset) > 0.12
         ) {
           stop(entry.id);
           const node = context.createBufferSource();
@@ -312,13 +382,13 @@ export function stemMixer(context: AudioContext, out: AudioNode) {
           node.buffer = buf;
           node.playbackRate.value = speed;
           node.connect(gain).connect(out);
-          node.start(0, at);
-          item = { node, gain, offset: at, when: context.currentTime };
+          node.start(0, offset);
+          item = { node, gain, offset, when: context.currentTime, clipId };
           active.set(entry.id, item);
         }
         const matchesTrack =
           mix.track === "Mix" || mix.track === entry.id || mix.track === entry.name || mix.track === entry.legacyTrack;
-        const level = (entry.level / 100) * (matchesTrack ? mix.gain : 1);
+        const level = (entry.level / 100) * clipGain * (matchesTrack ? mix.gain : 1);
         const isMusic = entry.legacyTrack === "Music" || entry.name.toLowerCase() === "music";
         item.gain.gain.setTargetAtTime(level * (duck && isMusic ? 0.25 : 1), context.currentTime, 0.01);
       }

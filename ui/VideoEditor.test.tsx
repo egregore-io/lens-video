@@ -468,3 +468,65 @@ it("opens Mixer, Text, and Look when selecting Sound, Titles, and Picture tracks
   fireEvent.click(screen.getByRole("button", { name: "Picture" }));
   expect(within(rightTablist).getByRole("tab", { name: "Look" }).getAttribute("aria-selected")).toBe("true");
 });
+
+it("cuts sounds independently in the timeline (drop, fade, split, remove, undo) and shares the Sound library across films", async () => {
+  const mediaBlobs = new Map<string, Blob>();
+  let savedState: unknown = null;
+  const store: import("./storage").VideoStorage = {
+    load: async <T,>() => ({ revision: 0, state: savedState as T | null }),
+    save: async (state: unknown, rev: number) => {
+      savedState = state;
+      return rev + 1;
+    },
+    putMedia: async (blob: Blob) => {
+      const id = `sndmedia-${mediaBlobs.size + 1}`.padEnd(32, "0");
+      mediaBlobs.set(id, blob);
+      return id;
+    },
+    getMedia: async (id: string) => mediaBlobs.get(id) ?? new Blob(["audio"], { type: "audio/wav" }),
+  };
+
+  const firstFilm = createWorkspace(sampleProject(), true);
+  const secondFilm = createWorkspace({ ...sampleProject(), id: "second-film", name: "Second cut" }, false);
+  const { container } = render(<VideoEditor store={store} initialProjects={[firstFilm, secondFilm]} />);
+
+  // Open Sound left tab and verify both "In this film" and "Library" scopes exist.
+  await screen.findAllByRole("tab", { name: "Sound" });
+  clickTab("Sound");
+  expect(screen.getByRole("button", { name: "In this film" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Library" })).toBeTruthy();
+
+  // Load a real audio file -> saves to shared Library and places a sound clip at the playhead.
+  const audioInput = screen.getByLabelText("Load a sound") as HTMLInputElement;
+  const audioFile = new File([new Uint8Array([1, 2, 3, 4])], "Harbour bell.wav", { type: "audio/wav" });
+  fireEvent.change(audioInput, { target: { files: [audioFile] } });
+
+  const placedClip = await screen.findByLabelText(/Harbour bell on Voice/i);
+  expect(placedClip).toBeTruthy();
+  expect(screen.getByText(/Only .Harbour bell./)).toBeTruthy();
+
+  // Adjust clip fade-in in Mixer card.
+  const fadeInSlider = screen.getByRole("slider", { name: /Clip fade in/i }) as HTMLInputElement;
+  fireEvent.change(fadeInSlider, { target: { value: "0.8" } });
+  expect(fadeInSlider.value).toBe("0.8");
+
+  // Move playhead into middle of the sound clip and split it via the Split toolbar button.
+  const playhead = screen.getByRole("slider", { name: "Playhead" });
+  fireEvent.keyDown(playhead, { key: "ArrowRight", shiftKey: true });
+  fireEvent.keyDown(playhead, { key: "ArrowRight", shiftKey: true });
+  fireEvent.click(screen.getByRole("button", { name: "Split" }));
+  expect(container.querySelectorAll(".lv-snd-clip")).toHaveLength(2);
+
+  // Remove the selected second half and verify Undo restores it.
+  fireEvent.click(screen.getByRole("button", { name: "Remove sound clip" }));
+  expect(container.querySelectorAll(".lv-snd-clip")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
+  expect(container.querySelectorAll(".lv-snd-clip")).toHaveLength(2);
+
+  // Switch to the second film and verify "Harbour bell" is available in the shared Sound Library.
+  fireEvent.click(screen.getByRole("button", { name: "Context trees" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Second cut" }));
+  clickTab("Sound");
+  fireEvent.click(screen.getByRole("button", { name: "Library" }));
+  expect(screen.getByRole("button", { name: "Put Harbour bell into the film" })).toBeTruthy();
+});

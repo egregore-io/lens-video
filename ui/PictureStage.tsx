@@ -137,7 +137,8 @@ export function PictureStage({
   video,
 }: Props) {
   const soundLayers = layerStack ? splitLayerGroups(layerStack).soundLayers : undefined;
-  const { buffers, error: stemError } = useStemBuffers(store, stems, soundLayers);
+  const soundClips = layerStack?.soundClips;
+  const { buffers, error: stemError } = useStemBuffers(store, stems, soundLayers, soundClips);
   const source = url ?? sampleSource;
   const basePictureHidden = layerStack ? isBasePictureHidden(layerStack) : false;
   const baseTextHidden = layerStack ? isBaseTextHidden(layerStack) : false;
@@ -201,13 +202,15 @@ export function PictureStage({
         heard.speed,
         heard.mix,
         soundLayers,
+        soundClips,
+        frame / FPS,
       );
     } else {
       sound.current?.lanes.pause();
     }
     video.current.volume = heard.volume;
     video.current.playbackRate = heard.speed;
-  }, [video, heard, muted, playing, stems, buffers, sequence, frame, soundLayers]);
+  }, [video, heard, muted, playing, stems, buffers, sequence, frame, soundLayers, soundClips]);
 
   useLayoutEffect(() => {
     const el = video.current;
