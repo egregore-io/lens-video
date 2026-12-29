@@ -45,6 +45,7 @@ import {
 } from "./layers";
 import { LeftRail, LEFT_TABS } from "./LeftRail";
 import { importVideoFile, useMedia, type Media } from "./media";
+import type { MixerMetersSnapshot } from "./mixer";
 import { PictureStage } from "./PictureStage";
 import { RightRail, RIGHT_TABS } from "./RightRail";
 import { indexOfSource, lengthOf, mapSpan, sourceFrame, type Sequence } from "./sequence";
@@ -649,7 +650,9 @@ function EditorStudio({
     [layerStack.soundClips, selectedSoundClipId],
   );
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [stagePlaying, setStagePlaying] = useState(false);
   const projectMenuRef = useRef<HTMLDivElement>(null);
+  const mixerMetersRef = useRef<(() => MixerMetersSnapshot | null) | null>(null);
   const video = useRef<HTMLVideoElement>(null);
   const rangeFieldRef = useRef<HTMLTextAreaElement>(null);
 
@@ -1379,6 +1382,8 @@ function EditorStudio({
           onFrame={(f) => patch({ frame: f })}
           seek={(f) => seek(f)}
           video={video}
+          mixerMetersRef={mixerMetersRef}
+          onPlayingChange={setStagePlaying}
         />
 
         <RightRail
@@ -1410,7 +1415,10 @@ function EditorStudio({
           onChangeSoundClipFades={handleSetSoundClipFades}
           onSplitSoundClip={handleSplitSoundClip}
           onRemoveSoundClip={handleRemoveSoundClip}
+          onRenameLayer={(id, name) => commitLayers(renameLayer(layerStack, id, name), true)}
           onChangeLayers={(next) => commitLayers(next, false)}
+          playing={stagePlaying}
+          readMixerMeters={() => mixerMetersRef.current?.() ?? null}
           stems={project.stems}
           sequence={sequence}
           sourceUrl={project.media ? (source?.url ?? "") : isLegacySampleFilm ? sampleSource : ""}

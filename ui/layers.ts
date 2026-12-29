@@ -1,4 +1,11 @@
 import { FPS } from "./cut";
+import {
+  clampMasterDb,
+  dbToLevelPct,
+  defaultChannelStrip,
+  sanitizeChannelStrip,
+  type ChannelStrip,
+} from "./mixer";
 import type { Project } from "./Project";
 import type { Stems, Track } from "./Stems";
 
@@ -38,7 +45,9 @@ export type TimelineLayer = {
   base?: boolean;
   hidden?: boolean;
   muted?: boolean;
+  solo?: boolean;
   level?: number;
+  channel?: ChannelStrip;
   media?: SoundLayerMedia;
   legacyTrack?: Track;
 };
@@ -68,6 +77,7 @@ export type LayerStack = {
   pictureClips: PictureOverlayClip[];
   textClips: TextLayerClip[];
   soundClips?: SoundClip[];
+  masterDb?: number;
 };
 
 export const MIN_SOUND_CLIP_FRAMES = 12;
@@ -120,11 +130,17 @@ export function resolveLayerStack(project: Pick<Project, "layers" | "stems">): L
     if (raw.kind !== "picture" && raw.kind !== "text" && raw.kind !== "sound") continue;
     seen.add(raw.id);
     const legacy = raw.legacyTrack ? project.stems?.[raw.legacyTrack] : undefined;
+    const resolvedLevel = raw.kind === "sound" ? clampLevel(raw.level ?? legacy?.level ?? 100) : undefined;
     layers.push({
       ...raw,
       name: (raw.name || "").trim().slice(0, MAX_LAYER_NAME) || defaultPrefix(raw.kind),
-      level: raw.kind === "sound" ? clampLevel(raw.level ?? legacy?.level ?? 100) : undefined,
+      level: resolvedLevel,
       muted: raw.kind === "sound" ? Boolean(raw.muted ?? legacy?.muted) : undefined,
+      solo: raw.kind === "sound" ? Boolean(raw.solo) : undefined,
+      channel:
+        raw.kind === "sound" && raw.channel
+          ? sanitizeChannelStrip(raw.channel, resolvedLevel)
+          : undefined,
       hidden: raw.kind !== "sound" ? Boolean(raw.hidden) : undefined,
       media: raw.media ?? (legacy ? { id: legacy.id, name: legacy.name } : undefined),
     });
@@ -204,7 +220,15 @@ export function resolveLayerStack(project: Pick<Project, "layers" | "stems">): L
       cursor = item.end;
     }
   }
-  return { layers, pictureClips, textClips, soundClips };
+  const masterDb =
+    project.layers.masterDb !== undefined ? clampMasterDb(project.layers.masterDb) : undefined;
+  return {
+    layers,
+    pictureClips,
+    textClips,
+    soundClips,
+    ...(masterDb !== undefined ? { masterDb } : {}),
+  };
 }
 
 function defaultPrefix(kind: LayerKind): string {
@@ -630,12 +654,57 @@ export function toggleLayerMuted(stack: LayerStack, layerId: string): LayerStack
   };
 }
 
+export function toggleLayerSolo(stack: LayerStack, layerId: string): LayerStack {
+  return {
+    ...stack,
+    layers: stack.layers.map((l) =>
+      l.id === layerId && l.kind === "sound" ? { ...l, solo: !l.solo } : l,
+    ),
+  };
+}
+
+export function resolveSoundChannel(layer: Pick<TimelineLayer, "channel" | "level">): ChannelStrip {
+  return layer.channel ? sanitizeChannelStrip(layer.channel, layer.level) : defaultChannelStrip(layer.level);
+}
+
+export function updateSoundChannel(
+  stack: LayerStack,
+  layerId: string,
+  updater: (prev: ChannelStrip) => ChannelStrip,
+): LayerStack {
+  return {
+    ...stack,
+    layers: stack.layers.map((l) => {
+      if (l.id !== layerId || l.kind !== "sound") return l;
+      const next = sanitizeChannelStrip(updater(resolveSoundChannel(l)), l.level);
+      return {
+        ...l,
+        channel: next,
+        level: dbToLevelPct(next.db),
+      };
+    }),
+  };
+}
+
+export function setMasterDb(stack: LayerStack, db: number): LayerStack {
+  return {
+    ...stack,
+    masterDb: clampMasterDb(db),
+  };
+}
+
 export function setSoundLayerLevel(stack: LayerStack, layerId: string, level: number): LayerStack {
   const nextLevel = clampLevel(level);
   return {
     ...stack,
     layers: stack.layers.map((l) =>
-      l.id === layerId && l.kind === "sound" ? { ...l, level: nextLevel } : l,
+      l.id === layerId && l.kind === "sound"
+        ? {
+            ...l,
+            level: nextLevel,
+            ...(l.channel ? { channel: { ...l.channel, db: defaultChannelStrip(nextLevel).db } } : {}),
+          }
+        : l,
     ),
   };
 }
