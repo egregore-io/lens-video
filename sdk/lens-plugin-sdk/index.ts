@@ -81,7 +81,25 @@ export type {
   SurfaceHeaderDescriptor,
   SurfaceHeaderFactory,
   SurfaceHeaderHandle,
+  SurfaceHeaderInstance,
 } from "./hostTypes";
+
+export {
+  MAX_WHOLE_SCREEN_LEFT_TABS,
+  MAX_WHOLE_SCREEN_RIGHT_TABS,
+  WholeScreenLeftTab,
+  WholeScreenRightTab,
+  canTakeWholeScreen,
+  useWholeScreenActive,
+  useWholeScreenLeftHosted,
+  useWholeScreenRightControls,
+  useWholeScreenRightHosted,
+} from "./wholeScreen";
+export type {
+  WholeScreenLeftTabSpec,
+  WholeScreenRightState,
+  WholeScreenRightTabSpec,
+} from "./wholeScreen";
 
 export type { LensPlugin } from "./plugin";
 
