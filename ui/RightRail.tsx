@@ -212,7 +212,7 @@ export function RightRail(props: Props) {
   const activeSoundLayer =
     activeLayer && activeLayer.kind === "sound"
       ? activeLayer
-      : soundLayers.find((l) => l.name === e.track || l.id === e.track);
+      : soundLayers.find((l) => l.id === e.track || l.name === e.track);
 
   const duration = Math.max(1, range.end - range.start);
   const relFrame = Math.min(duration - 1, Math.max(0, frame - range.start));
