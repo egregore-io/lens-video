@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Check, X } from "lucide-react";
-import type { PluginInteropAPI } from "@lens/plugin";
+import { WholeScreenRightTab, type PluginInteropAPI } from "@lens/plugin";
 import { AudioTools } from "./AudioTools";
 import { shortClock, timecode, type Note, type Span } from "./cut";
 import { AgentFace } from "./EditorIcons";
@@ -67,6 +67,8 @@ type MentionsHandle = {
 
 type Props = {
   empty?: boolean;
+  wholeScreen?: boolean;
+  hosted?: boolean;
   tab: RightTab;
   onTab: (tab: RightTab) => void;
   tool: ActiveTool;
@@ -130,6 +132,8 @@ type Props = {
 export function RightRail(props: Props) {
   const {
     empty = false,
+    wholeScreen = false,
+    hosted = false,
     tab,
     onTab,
     tool,
@@ -298,49 +302,18 @@ export function RightRail(props: Props) {
 
   const sortedNotes = [...notes].sort((a, b) => REVIEW_ORDER[a.status] - REVIEW_ORDER[b.status]);
 
-  return (
-    <aside className="lv-right" aria-label="Changes and settings">
-      <i
-        className="lv-grip lv-grip-r"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize right rail"
-        onPointerDown={(ev) => {
-          if (ev.button === 0) onStartResize(ev.clientX, ev.currentTarget, ev.pointerId);
-        }}
-      />
-
-      <div className="lv-tabs-drawer" role="tablist" aria-label="Right rail sections">
-        {RIGHT_TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === item.id}
-            onClick={() => onTab(item.id)}
-          >
-            {item.label}
-            {item.id === "changes" && waitingCount > 0 && (
-              <>
-                {" "}
-                <span className="lv-badge">{waitingCount}</span>
-              </>
-            )}
-          </button>
-        ))}
-      </div>
-
-      <div ref={scrollRef} className="lv-scroll">
+  const renderSection = (activeTab: RightTab) => (
+    <>
         {empty ? (
-          tab === "changes" ? (
+          activeTab === "changes" ? (
             <div className="lv-rail-empty">
               <p>Say what should change, an agent does it.</p>
             </div>
-          ) : tab === "look" ? (
+          ) : activeTab === "look" ? (
             <div className="lv-rail-empty">
               <p>Choose a film to adjust its look.</p>
             </div>
-          ) : tab === "text" ? (
+          ) : activeTab === "text" ? (
             <div className="lv-rail-empty">
               <p>Choose a film to write titles or captions.</p>
             </div>
@@ -351,7 +324,7 @@ export function RightRail(props: Props) {
           )
         ) : (
           <>
-        {tab === "changes" && (
+        {activeTab === "changes" && (
           <>
             {tool === "Cut silences" ? (
               <AudioTools
@@ -462,7 +435,7 @@ export function RightRail(props: Props) {
           </>
         )}
 
-        {tab === "look" && (
+        {activeTab === "look" && (
           <div className="lv-settings-pane">
             <h4>Shape of the film</h4>
             <div className="lv-seg" role="group" aria-label="Shape of the film">
@@ -578,7 +551,7 @@ export function RightRail(props: Props) {
           </div>
         )}
 
-        {tab === "text" && (
+        {activeTab === "text" && (
           <div className="lv-settings-pane">
             {tool === "Auto captions" ? (
               <AudioTools
@@ -710,7 +683,7 @@ export function RightRail(props: Props) {
           </div>
         )}
 
-        {tab === "mix" && (
+        {activeTab === "mix" && (
           <div className="lv-settings-pane">
             <h4>Track</h4>
             <div className="lv-seg lv-seg-wrap" role="group" aria-label="Audio track">
@@ -863,9 +836,11 @@ export function RightRail(props: Props) {
         )}
           </>
         )}
-      </div>
+    </>
+  );
 
-      <div className="lv-say" hidden={tab !== "changes"}>
+  const renderComposer = (show: boolean) => (
+      <div className="lv-say" hidden={!show}>
         {!empty && !tool && (
           <div className="lv-sug">
             <button
@@ -952,6 +927,66 @@ export function RightRail(props: Props) {
           )}
         </div>
       </div>
-    </aside>
+  );
+
+  return (
+    <>
+      {wholeScreen &&
+        RIGHT_TABS.map((item, order) => (
+          <WholeScreenRightTab
+            key={item.id}
+            id={item.id}
+            label={item.label}
+            badge={item.id === "changes" && waitingCount > 0 ? waitingCount : undefined}
+            defaultOpen={item.id === "changes"}
+            order={order}
+          >
+            <div className="lv-editor lv-ws-panel" data-ws-rail-panel={item.id}>
+              <div className="lv-scroll">{renderSection(item.id)}</div>
+              {item.id === "changes" && renderComposer(true)}
+            </div>
+          </WholeScreenRightTab>
+        ))}
+
+      {!hosted && (
+        <aside className="lv-right" aria-label="Changes and settings">
+          <i
+            className="lv-grip lv-grip-r"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize right rail"
+            onPointerDown={(ev) => {
+              if (ev.button === 0) onStartResize(ev.clientX, ev.currentTarget, ev.pointerId);
+            }}
+          />
+
+          <div className="lv-tabs-drawer" role="tablist" aria-label="Right rail sections">
+            {RIGHT_TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                onClick={() => onTab(item.id)}
+              >
+                {item.label}
+                {item.id === "changes" && waitingCount > 0 && (
+                  <>
+                    {" "}
+                    <span className="lv-badge">{waitingCount}</span>
+                  </>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <div ref={scrollRef} className="lv-scroll">
+            {renderSection(tab)}
+          </div>
+
+          {renderComposer(tab === "changes")}
+        </aside>
+      )}
+    </>
   );
 }
