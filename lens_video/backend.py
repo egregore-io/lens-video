@@ -74,6 +74,13 @@ class RenderStem(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
+class RenderCropSpan(BaseModel):
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    crop: str = Field(default="", max_length=16)
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
 class RenderStart(RenderJobRef):
     mediaId: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     width: int = Field(ge=16, le=4096)
@@ -83,7 +90,8 @@ class RenderStart(RenderJobRef):
     end: int = Field(gt=0)
     clips: list[RenderClip] = Field(min_length=1, max_length=256)
     speed: float = Field(default=1.0, ge=0.25, le=2.0)
-    crop: str = Field(default="16:9", max_length=16)
+    crop: str = Field(default="", max_length=16)
+    cropSpans: list[RenderCropSpan] | None = Field(default=None, max_length=256)
     filter: str = Field(default="Original", max_length=32)
     contrast: int = Field(default=100, ge=0, le=200)
     saturation: int = Field(default=100, ge=0, le=200)
