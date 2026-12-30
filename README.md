@@ -22,7 +22,7 @@ This repository builds and tests completely standalone — no Lens checkout or s
 
 ### Prerequisites
 
-- Node.js 22+
+- Node.js 22+ (matches `package.json` `engines` and CI)
 - Python 3.11+ with `pydantic` (`python -m pip install pydantic`)
 
 ### Run all checks
@@ -59,7 +59,9 @@ node scripts/link-plugin.mjs --unlink lens.video
 
 ## Releases
 
-Lens consumes a pinned, SHA-256-verified release archive of `lens.video`. Tagging a commit `vX.Y.Z` (matching `lens-plugin.json` `version`) triggers GitHub Actions to run tests on Linux and Windows and attach `lens.video-X.Y.Z.tgz` and `lens.video-X.Y.Z.tgz.sha256` to the GitHub Release.
+Version `0.1.0` is still in development; no GitHub Releases or tags are published yet (source-only today).
+
+When released, Lens consumes a pinned, SHA-256-verified release archive of `lens.video`. Tagging a commit `vX.Y.Z` (matching `lens-plugin.json` `version`) triggers GitHub Actions to run tests on Linux and Windows and attach `lens.video-X.Y.Z.tgz` and `lens.video-X.Y.Z.tgz.sha256` to the GitHub Release.
 
 ## Third-party notices
 

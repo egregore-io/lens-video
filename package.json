@@ -5,6 +5,9 @@
   "license": "MIT",
   "type": "module",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "check:imports": "node scripts/check-imports.mjs",
     "typecheck": "tsc --noEmit",
